@@ -175,23 +175,26 @@ export function InputArea() {
   return (
     <section className="border-t border-[#2A3140] bg-[rgba(17,20,27,0.96)] backdrop-blur-sm">
       <div className="mx-auto p-4">
-      <div className="mb-3 flex flex-wrap gap-2">
-        {quickActions.map((action) => (
-          <button
-            key={action.label}
-            type="button"
-            onClick={() => onQuickAction(action.actionType, action.label)}
-            disabled={
-              controlsDisabled ||
-              isTurnProcessing ||
-              (action.actionType === "attack" && !inCombat)
-            }
-            title={action.actionType === "attack" && !inCombat ? "No enemies to attack." : undefined}
-            className="ell-btn-secondary px-3 py-1.5 text-xs font-medium uppercase tracking-wide disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {action.label}
-          </button>
-        ))}
+      <div className="mb-3 rounded-lg border border-[#2A3140] bg-[#141820] p-3">
+        <p className="ell-kicker mb-2">Actions</p>
+        <div className="flex flex-wrap gap-2">
+          {quickActions.map((action) => (
+            <button
+              key={action.label}
+              type="button"
+              onClick={() => onQuickAction(action.actionType, action.label)}
+              disabled={
+                controlsDisabled ||
+                isTurnProcessing ||
+                (action.actionType === "attack" && !inCombat)
+              }
+              title={action.actionType === "attack" && !inCombat ? "No enemies to attack." : undefined}
+              className="ell-btn-secondary px-3 py-1.5 text-xs font-medium uppercase tracking-wide disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {action.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="mb-3 rounded-lg border border-[#2A3140] bg-[#141820] p-3">
@@ -228,7 +231,8 @@ export function InputArea() {
         </div>
       ) : null}
 
-      <div className="flex gap-2">
+      <p className="ell-kicker p-2">Freeform Command</p>
+      <div className="flex gap-2 border-t border-[#2A3140] pt-3">
         <input
           value={inputText}
           onChange={(event) => setInputText(event.target.value)}

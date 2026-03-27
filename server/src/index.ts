@@ -1,6 +1,10 @@
 import "dotenv/config";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
 import Fastify from "fastify";
 import cors from "@fastify/cors";
+import multipart from "@fastify/multipart";
+import fastifyStatic from "@fastify/static";
 import { healthRoute } from "./routes/health.js";
 import { campaignsRoute } from "./routes/campaigns.js";
 import { turnsRoute } from "./routes/turns.js";
@@ -19,6 +23,13 @@ const HOST = process.env.HOST ?? "0.0.0.0";
 await app.register(cors, {
   origin: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE"]
+});
+await app.register(multipart);
+const uploadsRoot = path.join(process.cwd(), "uploads");
+mkdirSync(uploadsRoot, { recursive: true });
+await app.register(fastifyStatic, {
+  root: uploadsRoot,
+  prefix: "/uploads/"
 });
 
 await app.register(healthRoute);

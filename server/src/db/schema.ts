@@ -139,6 +139,7 @@ export const npcTemplates = sqliteTable("npc_templates", {
 export const campaigns = sqliteTable("campaigns", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
+  starred: integer("starred", { mode: "boolean" }).notNull().default(false),
   createdAt: text("created_at")
     .default(sql`CURRENT_TIMESTAMP`)
     .notNull(),
@@ -161,6 +162,7 @@ export const playerState = sqliteTable("player_state", {
   description: text("description").notNull(),
   scenario: text("scenario").notNull(),
   backstory: text("backstory").notNull(),
+  portraitPath: text("portrait_path"),
   hpCurrent: integer("hp_current").notNull(),
   hpMax: integer("hp_max").notNull(),
   level: integer("level").notNull(),
@@ -244,6 +246,7 @@ export const companionState = sqliteTable("companion_state", {
   isActive: integer("is_active", { mode: "boolean" }).notNull(),
   hpCurrent: integer("hp_current").notNull(),
   hpMax: integer("hp_max").notNull(),
+  portraitPath: text("portrait_path"),
   relationshipValue: integer("relationship_value").notNull(),
   createdAt: text("created_at")
     .default(sql`CURRENT_TIMESTAMP`)

@@ -14,6 +14,8 @@
   "dependencies": {
     "@ellinia/shared": "file:../shared",
     "@fastify/cors": "^11.1.0",
+    "@fastify/multipart": "^9.4.0",
+    "@fastify/static": "^9.0.0",
     "@libsql/client": "^0.15.15",
     "dotenv": "^17.2.3",
     "drizzle-orm": "^0.44.6",

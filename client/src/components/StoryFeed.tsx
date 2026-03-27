@@ -41,7 +41,7 @@ export function StoryFeed() {
   return (
     <section
       ref={containerRef}
-      className={`ell-panel min-h-0 flex-1 space-y-4 overflow-y-auto p-4 ${isTurnProcessing ? "animate-pulse-soft" : ""}`}
+      className={`ell-panel min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-6 ${isTurnProcessing ? "animate-pulse-soft" : ""}`}
     >
       {isGameOver ? (
         <article className="rounded-lg border border-[#8F232B] bg-[#2B1316]/60 p-4">
@@ -58,28 +58,34 @@ export function StoryFeed() {
           </p>
         </article>
       ) : null}
-      {entries.map((entry) => (
-        <article
-          key={entry.id}
-          className="rounded-lg border border-[#2A3140] bg-[#141820] p-4"
-        >
-          <p className="ell-title mb-2 text-sm">
-            Turn {entry.turnNumber}
-          </p>
-          <div className="border-l-2 border-[#5A4A2A] pl-3">
-            <p className="mb-3 text-sm text-[#F2EEE6]">{humanizePlayerInput(entry.playerInput)}</p>
-            <p className="ell-prose text-[19px] leading-[1.7]">{entry.narration}</p>
-            {entry.companionLines.length > 0 ? (
-              <div className="mt-3 space-y-1 border-t border-[#2A3140] pt-2">
-                {entry.companionLines.map((line, index) => (
-                  <p key={`${entry.id}-companion-${index}`} className="text-sm italic text-[#8E877B]">
-                    {line}
-                  </p>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        </article>
+      {entries.map((entry, index) => (
+        <div key={entry.id}>
+          <article className="mb-6 rounded-lg border border-[#2A3140] bg-[#141820] p-4">
+            <div className="mb-2">
+              <p className="text-xs uppercase tracking-[0.2em] text-[#8E877B]">Turn {entry.turnNumber}</p>
+              <p className="text-sm font-semibold text-[#E3C98B]">
+                {humanizePlayerInput(entry.playerInput)}
+              </p>
+            </div>
+            <div className="border-l-2 border-[#5A4A2A] pl-3">
+              <p className="ell-prose text-[19px]" style={{ lineHeight: 1.8 }}>
+                {entry.narration}
+              </p>
+              {entry.companionLines.length > 0 ? (
+                <div className="mt-3 space-y-1 border-t border-[#2A3140] pt-2">
+                  {entry.companionLines.map((line, lineIndex) => (
+                    <p key={`${entry.id}-companion-${lineIndex}`} className="text-sm italic text-[#8E877B]">
+                      {line}
+                    </p>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          </article>
+          {index < entries.length - 1 ? (
+            <div style={{ borderTop: "1px solid #1A2030", margin: "0 24px 24px 24px" }} />
+          ) : null}
+        </div>
       ))}
     </section>
   );

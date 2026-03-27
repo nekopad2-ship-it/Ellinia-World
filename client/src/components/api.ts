@@ -5,6 +5,9 @@ export type CampaignListItem = {
   id: string;
   name: string;
   createdAt: string;
+  starred?: boolean;
+  locationName?: string | null;
+  level?: number | null;
 };
 
 export type ClassTemplate = {
@@ -68,6 +71,7 @@ export type CampaignState = {
     description: string;
     scenario: string;
     backstory: string;
+    portraitPath?: string | null;
     hpCurrent: number;
     hpMax: number;
     level: number;
@@ -98,6 +102,7 @@ export type CampaignState = {
     isActive: boolean;
     hpCurrent: number;
     hpMax: number;
+    portraitPath?: string | null;
     relationshipValue: number;
     npcName: string;
     npcPersonality: string;
@@ -415,5 +420,35 @@ export async function updatePersona(
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch)
+  });
+}
+
+export function uploadPortrait(campaignId: string, file: File) {
+  const formData = new FormData();
+  formData.append("portrait", file);
+  return fetchJson<{ portraitUrl: string }>(`/campaigns/${campaignId}/portrait`, {
+    method: "POST",
+    body: formData
+  });
+}
+
+export function uploadCompanionPortrait(campaignId: string, npcId: string, file: File) {
+  const formData = new FormData();
+  formData.append("portrait", file);
+  return fetchJson<{ portraitUrl: string }>(`/campaigns/${campaignId}/companions/${npcId}/portrait`, {
+    method: "POST",
+    body: formData
+  });
+}
+
+export async function deleteCampaign(campaignId: string): Promise<void> {
+  await fetchJson<{ success: boolean }>(`/campaigns/${campaignId}`, { method: "DELETE" });
+}
+
+export async function toggleCampaignStar(campaignId: string, starred: boolean): Promise<void> {
+  await fetchJson(`/campaigns/${campaignId}/favourite`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ starred })
   });
 }

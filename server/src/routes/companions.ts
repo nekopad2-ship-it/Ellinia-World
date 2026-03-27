@@ -1,4 +1,6 @@
 import { and, desc, eq, ne } from "drizzle-orm";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { campaignIdParamSchema } from "@ellinia/shared";
@@ -18,6 +20,14 @@ const DEEPSEEK_MODEL = "deepseek-chat";
 const companionParamsSchema = campaignIdParamSchema.extend({
   npcId: z.string().min(1)
 });
+
+function extensionFromMime(mimeType?: string | null): "jpg" | "png" | "webp" | null {
+  if (!mimeType) return null;
+  if (mimeType === "image/jpeg" || mimeType === "image/jpg") return "jpg";
+  if (mimeType === "image/png") return "png";
+  if (mimeType === "image/webp") return "webp";
+  return null;
+}
 
 async function narrateCompanionTalk(input: {
   playerName: string;
@@ -353,5 +363,63 @@ export const companionsRoute: FastifyPluginAsync = async (app) => {
       return reply.status(500).send({ error: "Failed to talk to companion." });
     }
   });
-};
 
+  app.post("/campaigns/:id/companions/:npcId/portrait", async (request, reply) => {
+    const paramsResult = companionParamsSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+
+    const { id: campaignId, npcId } = paramsResult.data;
+
+    try {
+      const [campaign] = await db
+        .select({ id: campaigns.id })
+        .from(campaigns)
+        .where(eq(campaigns.id, campaignId))
+        .limit(1);
+      if (!campaign) return reply.status(404).send({ error: "Campaign not found." });
+
+      const [companion] = await db
+        .select({ id: companionState.id })
+        .from(companionState)
+        .where(
+          and(
+            eq(companionState.campaignId, campaignId),
+            eq(companionState.npcTemplateId, npcId)
+          )
+        )
+        .limit(1);
+      if (!companion) {
+        return reply.status(404).send({ error: "Companion not found in campaign." });
+      }
+
+      const file = await request.file();
+      if (!file) {
+        return reply.status(400).send({ error: "Missing portrait file." });
+      }
+      const ext = extensionFromMime(file.mimetype);
+      if (!ext) {
+        return reply.status(400).send({ error: "Only jpg, png, and webp are supported." });
+      }
+
+      const bytes = await file.toBuffer();
+      const uploadsDir = path.join(process.cwd(), "uploads", "portraits");
+      await mkdir(uploadsDir, { recursive: true });
+      const filename = `companion-${campaignId}-${npcId}.${ext}`;
+      const absolutePath = path.join(uploadsDir, filename);
+      const portraitPath = `/uploads/portraits/${filename}`;
+      await writeFile(absolutePath, bytes);
+
+      await db
+        .update(companionState)
+        .set({ portraitPath })
+        .where(eq(companionState.id, companion.id));
+
+      return reply.status(200).send({ portraitUrl: portraitPath });
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to upload companion portrait." });
+    }
+  });
+};

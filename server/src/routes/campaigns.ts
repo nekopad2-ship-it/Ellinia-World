@@ -1,4 +1,6 @@
 import { and, desc, eq, sql } from "drizzle-orm";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import {
@@ -49,6 +51,18 @@ const personaPatchSchema = z.object({
   backstory: z.string().optional(),
   classId: z.string().optional()
 });
+
+const favouritePatchSchema = z.object({
+  starred: z.boolean()
+});
+
+function extensionFromMime(mimeType?: string | null): "jpg" | "png" | "webp" | null {
+  if (!mimeType) return null;
+  if (mimeType === "image/jpeg" || mimeType === "image/jpg") return "jpg";
+  if (mimeType === "image/png") return "png";
+  if (mimeType === "image/webp") return "webp";
+  return null;
+}
 
 function deriveStartingStats(primaryAttackStat: string): StartingStats {
   const stats: StartingStats = {
@@ -126,7 +140,8 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
       await db.transaction(async (tx) => {
         await tx.insert(campaigns).values({
           id: campaignId,
-          name: body.name
+          name: body.name,
+          starred: false
         });
 
         await tx.insert(playerState).values({
@@ -193,10 +208,16 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
         .select({
           id: campaigns.id,
           name: campaigns.name,
-          createdAt: campaigns.createdAt
+          createdAt: campaigns.createdAt,
+          starred: sql<boolean>`coalesce(${campaigns.starred}, 0)`,
+          level: playerState.level,
+          locationName: locations.name
         })
         .from(campaigns)
-        .orderBy(desc(campaigns.createdAt));
+        .leftJoin(playerState, eq(playerState.campaignId, campaigns.id))
+        .leftJoin(sceneState, eq(sceneState.campaignId, campaigns.id))
+        .leftJoin(locations, eq(locations.id, sceneState.locationId))
+        .orderBy(desc(campaigns.starred), desc(campaigns.createdAt));
 
       return reply.status(200).send(list);
     } catch (error) {
@@ -250,6 +271,7 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
             isActive: companionState.isActive,
             hpCurrent: companionState.hpCurrent,
             hpMax: companionState.hpMax,
+            portraitPath: companionState.portraitPath,
             relationshipValue: companionState.relationshipValue,
             npcName: npcTemplates.name,
             npcPersonality: npcTemplates.personality,
@@ -435,6 +457,126 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
     } catch (error) {
       request.log.error(error);
       return reply.status(500).send({ error: "Failed to update persona." });
+    }
+  });
+
+  app.post("/campaigns/:id/portrait", async (request, reply) => {
+    const paramsResult = campaignIdParamSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+
+    const { id } = paramsResult.data;
+
+    try {
+      const [campaign] = await db
+        .select({ id: campaigns.id })
+        .from(campaigns)
+        .where(eq(campaigns.id, id))
+        .limit(1);
+      if (!campaign) {
+        return reply.status(404).send({ error: "Campaign not found." });
+      }
+
+      const file = await request.file();
+      if (!file) {
+        return reply.status(400).send({ error: "Missing portrait file." });
+      }
+      const ext = extensionFromMime(file.mimetype);
+      if (!ext) {
+        return reply.status(400).send({ error: "Only jpg, png, and webp are supported." });
+      }
+
+      const bytes = await file.toBuffer();
+      const uploadsDir = path.join(process.cwd(), "uploads", "portraits");
+      await mkdir(uploadsDir, { recursive: true });
+      const filename = `campaign-${id}.${ext}`;
+      const absolutePath = path.join(uploadsDir, filename);
+      const portraitPath = `/uploads/portraits/${filename}`;
+      await writeFile(absolutePath, bytes);
+
+      await db
+        .update(playerState)
+        .set({ portraitPath })
+        .where(eq(playerState.campaignId, id));
+
+      return reply.status(200).send({ portraitUrl: portraitPath });
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to upload portrait." });
+    }
+  });
+
+  app.patch("/campaigns/:id/favourite", async (request, reply) => {
+    const paramsResult = campaignIdParamSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+    const bodyResult = favouritePatchSchema.safeParse(request.body);
+    if (!bodyResult.success) {
+      return reply.status(400).send({ error: bodyResult.error.flatten() });
+    }
+
+    const { id } = paramsResult.data;
+    const { starred } = bodyResult.data;
+
+    try {
+      const [campaign] = await db
+        .select()
+        .from(campaigns)
+        .where(eq(campaigns.id, id))
+        .limit(1);
+      if (!campaign) {
+        return reply.status(404).send({ error: "Campaign not found." });
+      }
+
+      await db.update(campaigns).set({ starred }).where(eq(campaigns.id, id));
+      const [updated] = await db
+        .select()
+        .from(campaigns)
+        .where(eq(campaigns.id, id))
+        .limit(1);
+
+      return reply.status(200).send(updated);
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to update campaign favourite." });
+    }
+  });
+
+  app.delete("/campaigns/:id", async (request, reply) => {
+    const paramsResult = campaignIdParamSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+
+    const { id } = paramsResult.data;
+
+    try {
+      const [campaign] = await db
+        .select({ id: campaigns.id })
+        .from(campaigns)
+        .where(eq(campaigns.id, id))
+        .limit(1);
+      if (!campaign) {
+        return reply.status(404).send({ error: "Campaign not found." });
+      }
+
+      await db.transaction(async (tx) => {
+        await tx.delete(turnHistory).where(eq(turnHistory.campaignId, id));
+        await tx.delete(companionState).where(eq(companionState.campaignId, id));
+        await tx.delete(unlockedSkills).where(eq(unlockedSkills.campaignId, id));
+        await tx.delete(questProgress).where(eq(questProgress.campaignId, id));
+        await tx.delete(inventoryItems).where(eq(inventoryItems.campaignId, id));
+        await tx.delete(sceneState).where(eq(sceneState.campaignId, id));
+        await tx.delete(playerState).where(eq(playerState.campaignId, id));
+        await tx.delete(campaigns).where(eq(campaigns.id, id));
+      });
+
+      return reply.status(200).send({ success: true });
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to delete campaign." });
     }
   });
 

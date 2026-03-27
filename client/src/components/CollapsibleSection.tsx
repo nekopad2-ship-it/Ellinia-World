@@ -20,7 +20,7 @@ export function CollapsibleSection({
         onClick={onToggle}
         className="flex w-full items-center justify-between px-3 py-2 text-left text-sm text-[#F2EEE6]"
       >
-        <span className="ell-title text-sm">{title}</span>
+        <span className="ell-kicker text-xs uppercase tracking-[0.2em] text-[#8E877B]">{title}</span>
         <span className="text-[#8E877B]">{isOpen ? "-" : "+"}</span>
       </button>
       {isOpen ? (

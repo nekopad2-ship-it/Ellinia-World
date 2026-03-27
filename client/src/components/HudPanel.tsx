@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PlayerIntent } from "@ellinia/shared";
 import { CollapsibleSection } from "./CollapsibleSection";
+import { CraftingModal } from "./CraftingModal";
 import {
   activateCompanion,
   deactivateCompanion,
@@ -12,9 +13,22 @@ import {
   getQuestTemplates,
   getSkillTemplates,
   postTurn,
-  talkToCompanion
+  talkToCompanion,
+  uploadCompanionPortrait,
+  uploadPortrait
 } from "./api";
 import { useGameStore } from "./gameStore";
+
+const itemTypeIcons: Record<string, string> = {
+  weapon: "https://game-icons.net/1x1/lorc/broadsword.svg",
+  armor: "https://game-icons.net/1x1/lorc/leather-armor.svg",
+  consumable: "https://game-icons.net/1x1/lorc/potion-ball.svg",
+  material: "https://game-icons.net/1x1/lorc/minerals.svg"
+};
+
+function iconForItemType(itemType: string) {
+  return itemTypeIcons[itemType] ?? itemTypeIcons.material;
+}
 
 function ProgressBar({
   value,
@@ -79,8 +93,11 @@ export function HudPanel() {
   const toggleSection = useGameStore((state) => state.toggleSection);
   const [showVictory, setShowVictory] = useState(false);
   const [inventoryOpen, setInventoryOpen] = useState(false);
+  const [craftingOpen, setCraftingOpen] = useState(false);
   const [companionManagerOpen, setCompanionManagerOpen] = useState(false);
   const [selectedInventoryId, setSelectedInventoryId] = useState<string | null>(null);
+  const playerPortraitInputRef = useRef<HTMLInputElement>(null);
+  const companionPortraitRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const classesQuery = useQuery({
     queryKey: ["classes"],
@@ -109,6 +126,9 @@ export function HudPanel() {
   const scene = campaignState?.sceneState;
   const classTemplate = classesQuery.data?.find((entry) => entry.id === player?.classId);
   const className = classTemplate?.name ?? player?.classId ?? "Unknown";
+  const portraitUrl = campaignState?.playerState?.portraitPath
+    ? `http://localhost:3001${campaignState.playerState.portraitPath}`
+    : `https://api.dicebear.com/7.x/adventurer/svg?seed=${encodeURIComponent(className)}&backgroundColor=0B0D12`;
   const hpCurrent = player?.hpCurrent ?? 0;
   const hpMax = player?.hpMax ?? 1;
   const isFallen = hpCurrent <= 0;
@@ -148,13 +168,6 @@ export function HudPanel() {
   const craftingRecipes = (craftingRecipesQuery.data ?? []).filter(
     (recipe) => recipe.requiredClassId === player?.classId
   );
-  const inventoryQuantityByTemplate = new Map<string, number>();
-  for (const row of inventoryRows) {
-    inventoryQuantityByTemplate.set(
-      row.itemTemplateId,
-      (inventoryQuantityByTemplate.get(row.itemTemplateId) ?? 0) + row.quantity
-    );
-  }
   const questTemplateMap = new Map(
     (questTemplatesQuery.data ?? []).map((template) => [template.id, template])
   );
@@ -339,7 +352,40 @@ export function HudPanel() {
         </div>
       ) : null}
 
-      <div className="mb-4 rounded-lg border border-[#2A3140] bg-[#0B0D12] p-3">
+      <div className="mb-4 flex flex-col items-center rounded-lg border border-[#2A3140] bg-[#0B0D12] p-3">
+        <div
+          className="group relative mb-2 cursor-pointer"
+          style={{ width: 64, height: 64 }}
+          onClick={() => playerPortraitInputRef.current?.click()}
+        >
+          <img
+            src={portraitUrl}
+            alt={className}
+            style={{
+              width: 64,
+              height: 64,
+              borderRadius: 9999,
+              border: "1px solid #5A4A2A",
+              objectFit: "cover"
+            }}
+          />
+          <div className="absolute inset-0 flex items-center justify-center rounded-full bg-black/50 opacity-0 transition group-hover:opacity-100">
+            <span className="text-xs text-white">Change</span>
+          </div>
+        </div>
+        <input
+          ref={playerPortraitInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={async (e) => {
+            const file = e.target.files?.[0];
+            if (!file || !campaignId) return;
+            await uploadPortrait(campaignId, file);
+            await refreshCampaignState();
+            e.target.value = "";
+          }}
+        />
         <div className="mb-2 flex items-center gap-2">
           <h2 className="text-2xl font-semibold leading-tight text-[#F2EEE6]">
             {player?.name ?? "Unknown"}
@@ -350,9 +396,9 @@ export function HudPanel() {
             </span>
           ) : null}
         </div>
-        <p className="mb-4 text-sm text-[#E3C98B]">{className}</p>
+        <p className="mb-4 text-center text-sm text-[#E3C98B]">{className}</p>
 
-        <div className="mb-3">
+        <div className="mb-3 w-full">
           <div className="mb-1 flex items-center justify-between text-xs uppercase tracking-wide text-[#8E877B]">
             <span>HP</span>
             <span className="text-[#C8C0B2]">
@@ -368,14 +414,14 @@ export function HudPanel() {
           />
         </div>
 
-        <div className="mb-4 flex items-center justify-between">
+        <div className="mb-4 flex w-full items-center justify-between">
           <p className="text-sm text-[#C8C0B2]">{location}</p>
           <span className="rounded border border-[#E3C98B] px-2 py-0.5 text-xs font-semibold text-[#E3C98B]">
             AC {currentAc}
           </span>
         </div>
 
-        <div>
+        <div className="w-full">
           <div className="mb-1 flex items-center justify-between text-xs uppercase tracking-wide text-[#8E877B]">
             <span>LEVEL {level}</span>
             <span className="text-[#C8C0B2]">
@@ -392,7 +438,7 @@ export function HudPanel() {
         </div>
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-4">
         <CollapsibleSection
           title="Skills"
           isOpen={sections.skills}
@@ -454,63 +500,14 @@ export function HudPanel() {
             isOpen={sections.crafting}
             onToggle={() => toggleSection("crafting")}
           >
-            {!isInHenesysTown ? (
-              <p className="italic text-[#8E877B]">Find a crafting station to work.</p>
-            ) : craftingRecipes.length > 0 ? (
-              <div className="space-y-2">
-                {craftingRecipes.map((recipe) => {
-                  const ingredientText = recipe.ingredientsJson
-                    .map((ingredient) => {
-                      const itemName =
-                        itemTemplateMap.get(ingredient.itemTemplateId)?.name ??
-                        ingredient.itemTemplateId;
-                      return `${itemName} x${ingredient.quantity}`;
-                    })
-                    .join(", ");
-                  const missingMaterials = recipe.ingredientsJson.some(
-                    (ingredient) =>
-                      (inventoryQuantityByTemplate.get(ingredient.itemTemplateId) ?? 0) <
-                      ingredient.quantity
-                  );
-                  return (
-                    <article key={recipe.id} className="rounded border border-[#2A3140] bg-[#141820] p-2">
-                      <p className="text-sm font-medium text-[#F2EEE6]">{recipe.name}</p>
-                      <p className="text-xs text-[#8E877B]">{ingredientText}</p>
-                      <p className="text-xs text-[#E3C98B]">
-                        -&gt; {recipe.outputItemName ?? recipe.outputItemTemplateId} x{recipe.outputQuantity}
-                      </p>
-                      {missingMaterials ? (
-                        <p className="mt-1 text-xs italic text-[#8E877B]">Missing materials</p>
-                      ) : null}
-                      <div className="mt-2">
-                        <button
-                          type="button"
-                          disabled={
-                            missingMaterials ||
-                            controlsDisabled ||
-                            isTurnProcessing
-                          }
-                          onClick={() =>
-                            triggerIntent({
-                              source: "button",
-                              actionType: "craft",
-                              targetId: null,
-                              itemId: recipe.id,
-                              rawText: `Craft ${recipe.name}`
-                            })
-                          }
-                          className="ell-btn-primary px-2 py-1 text-xs font-semibold disabled:opacity-50"
-                        >
-                          Craft
-                        </button>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="italic text-[#8E877B]">No recipes available.</p>
-            )}
+            <button
+              type="button"
+              onClick={() => setCraftingOpen(true)}
+              disabled={controlsDisabled || isTurnProcessing || !isInHenesysTown}
+              className="ell-btn-primary w-full px-3 py-2 text-sm font-semibold disabled:opacity-60"
+            >
+              {isInHenesysTown ? "Open Crafting Station" : "No station nearby"}
+            </button>
           </CollapsibleSection>
         ) : null}
 
@@ -520,8 +517,22 @@ export function HudPanel() {
           onToggle={() => toggleSection("inventory")}
         >
           <div className="mb-2 rounded border border-[#2A3140] bg-[#141820] p-2 text-xs text-[#C8C0B2]">
-            <p>Weapon: {equippedWeapon?.name ?? "None"}</p>
-            <p>Armor: {equippedArmor?.name ?? "None"}</p>
+            <p className="flex items-center gap-1">
+              <img
+                src={iconForItemType("weapon")}
+                alt="weapon"
+                style={{ width: 16, height: 16, marginRight: 6, opacity: 0.7, filter: "invert(1)" }}
+              />
+              Weapon: {equippedWeapon?.name ?? "None"}
+            </p>
+            <p className="flex items-center gap-1">
+              <img
+                src={iconForItemType("armor")}
+                alt="armor"
+                style={{ width: 16, height: 16, marginRight: 6, opacity: 0.7, filter: "invert(1)" }}
+              />
+              Armor: {equippedArmor?.name ?? "None"}
+            </p>
             <p>Current AC: {currentAc}</p>
           </div>
           <button
@@ -602,15 +613,59 @@ export function HudPanel() {
             <div className="space-y-2">
               {activeCompanionRows.map((companion) => {
                 const palette = hpPalette(companion.hpCurrent, companion.hpMax);
+                const companionPortraitUrl = companion.stateRow?.portraitPath
+                  ? `http://localhost:3001${companion.stateRow.portraitPath}`
+                  : `https://api.dicebear.com/7.x/adventurer/svg?seed=${encodeURIComponent(companion.template.name)}&backgroundColor=141820`;
                 return (
                   <article
                     key={companion.template.id}
                     className="rounded-lg border border-[#5A4A2A] bg-[#141820] p-3"
                   >
                     <div className="mb-2 flex items-start justify-between gap-2">
-                      <div>
+                      <div className="flex items-start gap-2">
+                        <div
+                          className="group relative cursor-pointer"
+                          style={{ width: 36, height: 36, flexShrink: 0 }}
+                          onClick={() =>
+                            companionPortraitRefs.current[companion.template.id]?.click()
+                          }
+                        >
+                          <img
+                            src={companionPortraitUrl}
+                            alt={companion.template.name}
+                            style={{
+                              width: 36,
+                              height: 36,
+                              borderRadius: 9999,
+                              border: "1px solid #5A4A2A",
+                              objectFit: "cover"
+                            }}
+                          />
+                          <div className="absolute inset-0 flex items-center justify-center rounded-full bg-black/50 opacity-0 transition group-hover:opacity-100">
+                            <span style={{ fontSize: 8 }} className="text-white">
+                              Change
+                            </span>
+                          </div>
+                        </div>
+                        <input
+                          ref={(el) => {
+                            companionPortraitRefs.current[companion.template.id] = el;
+                          }}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file || !campaignId) return;
+                            await uploadCompanionPortrait(campaignId, companion.template.id, file);
+                            await refreshCampaignState();
+                            e.target.value = "";
+                          }}
+                        />
+                        <div>
                         <p className="text-sm font-semibold text-[#F2EEE6]">{companion.template.name}</p>
                         <p className="text-xs text-[#E3C98B]">{companion.className}</p>
+                        </div>
                       </div>
                       {companion.relationshipValue > 0 ? (
                         <p className="text-xs text-[#C9B27A]">
@@ -674,6 +729,24 @@ export function HudPanel() {
           )}
         </CollapsibleSection>
       </div>
+      <CraftingModal
+        open={craftingOpen}
+        onClose={() => setCraftingOpen(false)}
+        recipes={craftingRecipes}
+        inventoryRows={inventoryRows}
+        playerClass={player?.classId ?? ""}
+        onCraft={(recipeId, recipeName) =>
+          triggerIntent({
+            source: "button",
+            actionType: "craft",
+            targetId: null,
+            itemId: recipeId,
+            rawText: `Craft ${recipeName}`
+          })
+        }
+        controlsDisabled={controlsDisabled}
+        isTurnProcessing={isTurnProcessing}
+      />
       {inventoryOpen ? (
         <>
           <div
@@ -723,7 +796,18 @@ export function HudPanel() {
                               className="w-full text-left"
                             >
                               <div className="flex items-center justify-between gap-2">
-                                <p className="font-medium text-[#F2EEE6]">
+                                <p className="flex items-center font-medium text-[#F2EEE6]">
+                                  <img
+                                    src={iconForItemType(type)}
+                                    alt={type}
+                                    style={{
+                                      width: 16,
+                                      height: 16,
+                                      marginRight: 6,
+                                      opacity: 0.7,
+                                      filter: "invert(1)"
+                                    }}
+                                  />
                                   {template?.name ?? row.itemTemplateId}
                                   {row.isEquipped ? (
                                     <span className="ml-2 rounded border border-[#5A4A2A] bg-[#1A1F28] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#E3C98B]">
