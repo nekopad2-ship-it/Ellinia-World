@@ -77,6 +77,10 @@ export const itemTemplates = sqliteTable("item_templates", {
 export const recipeTemplates = sqliteTable("recipe_templates", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
+  station: text("station"),
+  requiredClassId: text("required_class_id").references(() => classTemplates.id),
+  description: text("description"),
+  outputItemTemplateId: text("output_item_template_id").references(() => itemTemplates.id),
   outputItemId: text("output_item_id")
     .notNull()
     .references(() => itemTemplates.id),
@@ -93,6 +97,7 @@ export const locations = sqliteTable("locations", {
   name: text("name").notNull(),
   description: text("description").notNull(),
   isSafe: integer("is_safe", { mode: "boolean" }).notNull(),
+  craftingStations: text("crafting_stations"),
   createdAt: text("created_at")
     .default(sql`CURRENT_TIMESTAMP`)
     .notNull()

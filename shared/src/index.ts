@@ -29,6 +29,14 @@ export const playerIntentSchema = z.object({
 });
 
 export type PlayerIntent = z.infer<typeof playerIntentSchema>;
+// CraftIntent reference:
+// {
+//   source: "button" | "command-word" | "freeform-ai";
+//   actionType: "craft";
+//   targetId: null;
+//   itemId: recipe_template_id;
+//   rawText?: string | null;
+// }
 
 export const resolvedChangeSchema = z
   .object({
@@ -36,6 +44,7 @@ export const resolvedChangeSchema = z
       "hp",
       "companion-hp",
       "item",
+      "craft",
       "quest",
       "quest-complete",
       "status",
@@ -89,7 +98,16 @@ export type CampaignIdParam = z.infer<typeof campaignIdParamSchema>;
 export const narrationSceneContextSchema = z.object({
   locationId: z.string(),
   activeEnemies: z.array(z.unknown()),
-  companionsPresent: z.array(z.unknown())
+  companionsPresent: z.array(z.unknown()),
+  craftingContext: z
+    .object({
+      recipeName: z.string(),
+      recipeDescription: z.string(),
+      station: z.string(),
+      outputItemName: z.string(),
+      companionNote: z.string()
+    })
+    .optional()
 });
 
 export const narrationPlayerCardSchema = z.object({

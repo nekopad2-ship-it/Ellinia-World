@@ -4,13 +4,80 @@ import { db } from "./client.js";
 import {
   classTemplates,
   itemTemplates,
-  locations,
   monsterTemplates,
   npcTemplates,
   questTemplates,
-  recipeTemplates,
   skillTemplates
 } from "./schema.js";
+
+async function ensureSchemaExtensions() {
+  await db.run(sql.raw(`
+    CREATE TABLE IF NOT EXISTS recipe_templates (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      station TEXT NOT NULL,
+      required_class_id TEXT NOT NULL,
+      ingredients_json TEXT NOT NULL,
+      output_item_template_id TEXT NOT NULL,
+      output_quantity INTEGER NOT NULL,
+      description TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL
+    )
+  `));
+
+  await db.run(
+    sql.raw(
+      "ALTER TABLE locations ADD COLUMN crafting_stations TEXT NOT NULL DEFAULT '[]'"
+    )
+  ).catch(() => undefined);
+
+  await db.run(sql.raw("ALTER TABLE recipe_templates ADD COLUMN station TEXT")).catch(
+    () => undefined
+  );
+  await db.run(
+    sql.raw("ALTER TABLE recipe_templates ADD COLUMN required_class_id TEXT")
+  ).catch(() => undefined);
+  await db.run(
+    sql.raw("ALTER TABLE recipe_templates ADD COLUMN output_item_template_id TEXT")
+  ).catch(() => undefined);
+  await db.run(sql.raw("ALTER TABLE recipe_templates ADD COLUMN description TEXT")).catch(
+    () => undefined
+  );
+
+  await db.run(
+    sql.raw(`
+      UPDATE recipe_templates
+      SET required_class_id = required_class
+      WHERE required_class_id IS NULL
+        AND required_class IS NOT NULL
+    `)
+  ).catch(() => undefined);
+
+  await db.run(
+    sql.raw(`
+      UPDATE recipe_templates
+      SET output_item_template_id = output_item_id
+      WHERE output_item_template_id IS NULL
+        AND output_item_id IS NOT NULL
+    `)
+  ).catch(() => undefined);
+
+  await db.run(
+    sql.raw(`
+      UPDATE recipe_templates
+      SET station = 'forge'
+      WHERE station IS NULL OR station = ''
+    `)
+  ).catch(() => undefined);
+
+  await db.run(
+    sql.raw(`
+      UPDATE recipe_templates
+      SET description = 'A crafted item.'
+      WHERE description IS NULL OR description = ''
+    `)
+  ).catch(() => undefined);
+}
 
 async function seedClasses() {
   await db
@@ -196,32 +263,94 @@ async function seedSkills() {
 }
 
 async function seedLocations() {
-  await db
-    .insert(locations)
-    .values([
-      {
-        id: "henesys-town",
-        name: "Henesys Town",
-        description:
-          "A bustling starter hub with shops, board postings, and safe rest spots.",
-        isSafe: true
-      },
-      {
-        id: "adventurers-guild",
-        name: "Adventurer's Guild",
-        description:
-          "The mission board and registration hall for local adventurers.",
-        isSafe: true
-      },
-      {
-        id: "henesys-outskirts",
-        name: "Henesys Outskirts",
-        description:
-          "Roadside grasslands where beginner monsters roam and escorts are risky.",
-        isSafe: false
-      }
-    ])
-    .onConflictDoNothing();
+  await db.run(sql.raw(`
+    INSERT INTO locations (id, name, description, is_safe, crafting_stations)
+    VALUES
+      ('henesys-town', 'Henesys Town', 'A bustling starter hub with shops, board postings, and safe rest spots.', 1, '["forge","alchemy-table"]'),
+      ('adventurers-guild', 'Adventurer''s Guild', 'The mission board and registration hall for local adventurers.', 1, '[]'),
+      ('henesys-outskirts', 'Henesys Outskirts', 'Roadside grasslands where beginner monsters roam and escorts are risky.', 0, '[]')
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      description = excluded.description,
+      is_safe = excluded.is_safe,
+      crafting_stations = excluded.crafting_stations
+  `));
+}
+
+async function seedRecipes() {
+  await db.run(sql.raw(`
+    INSERT INTO recipe_templates (
+      id,
+      name,
+      station,
+      required_class,
+      required_class_id,
+      ingredients_json,
+      output_item_id,
+      output_item_template_id,
+      output_quantity,
+      description
+    )
+    VALUES
+      (
+        'iron-dagger',
+        'Iron Dagger',
+        'forge',
+        'blacksmith',
+        'blacksmith',
+        '[{"itemTemplateId":"pig-ear","quantity":2},{"itemTemplateId":"mushroom-cap","quantity":1}]',
+        'bronze-dagger',
+        'bronze-dagger',
+        1,
+        'A short blade hammered from salvaged iron, rough but serviceable.'
+      ),
+      (
+        'reinforced-leather',
+        'Reinforced Leather Armor',
+        'forge',
+        'blacksmith',
+        'blacksmith',
+        '[{"itemTemplateId":"ribbon","quantity":3},{"itemTemplateId":"pig-ear","quantity":2}]',
+        'leather-armor',
+        'leather-armor',
+        1,
+        'Leather panels stitched with ribbon cord. Better than nothing.'
+      ),
+      (
+        'healing-draught',
+        'Healing Draught',
+        'alchemy-table',
+        'alchemist',
+        'alchemist',
+        '[{"itemTemplateId":"mushroom-cap","quantity":2},{"itemTemplateId":"slime-gel","quantity":1}]',
+        'healing-potion',
+        'healing-potion',
+        2,
+        'A basic restorative. Tastes like wet bark and regret.'
+      ),
+      (
+        'antidote-brew',
+        'Antidote Brew',
+        'alchemy-table',
+        'alchemist',
+        'alchemist',
+        '[{"itemTemplateId":"slime-gel","quantity":2},{"itemTemplateId":"ribbon","quantity":1}]',
+        'antidote',
+        'antidote',
+        2,
+        'Neutralises common venoms found in the Henesys outskirts.'
+      )
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      station = excluded.station,
+      required_class = excluded.required_class,
+      required_class_id = excluded.required_class_id,
+      ingredients_json = excluded.ingredients_json,
+      output_item_id = excluded.output_item_id,
+      output_item_template_id = excluded.output_item_template_id,
+      output_quantity = excluded.output_quantity,
+      description = excluded.description
+  `));
 }
 
 async function seedItems() {
@@ -499,11 +628,13 @@ async function readCount(tableName: string) {
 }
 
 async function main() {
+  await ensureSchemaExtensions();
   await seedClasses();
   await seedSkills();
   await seedItems();
   await seedMonsters();
   await seedLocations();
+  await seedRecipes();
   await seedNpcs();
   await seedQuests();
 

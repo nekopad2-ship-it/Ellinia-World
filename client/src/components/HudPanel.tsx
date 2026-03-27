@@ -5,6 +5,7 @@ import { CollapsibleSection } from "./CollapsibleSection";
 import {
   activateCompanion,
   deactivateCompanion,
+  getCraftingRecipes,
   getCampaignState,
   getClasses,
   getItemTemplates,
@@ -99,6 +100,12 @@ export function HudPanel() {
   });
 
   const player = campaignState?.playerState;
+  const isCraftingClass = player?.classId === "blacksmith" || player?.classId === "alchemist";
+  const craftingRecipesQuery = useQuery({
+    queryKey: ["crafting-recipes", campaignId],
+    queryFn: () => getCraftingRecipes(campaignId!),
+    enabled: Boolean(campaignId && isCraftingClass)
+  });
   const scene = campaignState?.sceneState;
   const classTemplate = classesQuery.data?.find((entry) => entry.id === player?.classId);
   const className = classTemplate?.name ?? player?.classId ?? "Unknown";
@@ -137,6 +144,17 @@ export function HudPanel() {
   const activeQuestRows = (campaignState?.questProgress ?? []).filter(
     (quest) => quest.status === "active"
   );
+  const isInHenesysTown = scene?.locationId === "henesys-town";
+  const craftingRecipes = (craftingRecipesQuery.data ?? []).filter(
+    (recipe) => recipe.requiredClassId === player?.classId
+  );
+  const inventoryQuantityByTemplate = new Map<string, number>();
+  for (const row of inventoryRows) {
+    inventoryQuantityByTemplate.set(
+      row.itemTemplateId,
+      (inventoryQuantityByTemplate.get(row.itemTemplateId) ?? 0) + row.quantity
+    );
+  }
   const questTemplateMap = new Map(
     (questTemplatesQuery.data ?? []).map((template) => [template.id, template])
   );
@@ -290,10 +308,7 @@ export function HudPanel() {
   };
 
   return (
-    <aside
-      className="w-full overflow-y-auto border-l-0 border-[#2A3140] bg-[#11141B] p-4 lg:border-l"
-      style={{ maxHeight: "calc(100vh - 130px)" }}
-    >
+    <aside className="w-full overflow-y-auto border-l-0 border-[#2A3140] bg-[#0B0D12] p-4 lg:border-l">
       {scene?.inCombat ? (
         <div className="mb-3 rounded-lg border border-rose-800/70 bg-rose-950/30 p-3">
           <p className="mb-2 text-xs uppercase tracking-[0.2em] text-rose-300">Active Combat</p>
@@ -324,7 +339,7 @@ export function HudPanel() {
         </div>
       ) : null}
 
-      <div className="mb-4 rounded-lg border border-slate-800 bg-slate-900/80 p-3">
+      <div className="mb-4 rounded-lg border border-[#2A3140] bg-[#0B0D12] p-3">
         <div className="mb-2 flex items-center gap-2">
           <h2 className="text-2xl font-semibold leading-tight text-[#F2EEE6]">
             {player?.name ?? "Unknown"}
@@ -432,6 +447,72 @@ export function HudPanel() {
             </div>
           )}
         </CollapsibleSection>
+
+        {isCraftingClass ? (
+          <CollapsibleSection
+            title="Crafting"
+            isOpen={sections.crafting}
+            onToggle={() => toggleSection("crafting")}
+          >
+            {!isInHenesysTown ? (
+              <p className="italic text-[#8E877B]">Find a crafting station to work.</p>
+            ) : craftingRecipes.length > 0 ? (
+              <div className="space-y-2">
+                {craftingRecipes.map((recipe) => {
+                  const ingredientText = recipe.ingredientsJson
+                    .map((ingredient) => {
+                      const itemName =
+                        itemTemplateMap.get(ingredient.itemTemplateId)?.name ??
+                        ingredient.itemTemplateId;
+                      return `${itemName} x${ingredient.quantity}`;
+                    })
+                    .join(", ");
+                  const missingMaterials = recipe.ingredientsJson.some(
+                    (ingredient) =>
+                      (inventoryQuantityByTemplate.get(ingredient.itemTemplateId) ?? 0) <
+                      ingredient.quantity
+                  );
+                  return (
+                    <article key={recipe.id} className="rounded border border-[#2A3140] bg-[#141820] p-2">
+                      <p className="text-sm font-medium text-[#F2EEE6]">{recipe.name}</p>
+                      <p className="text-xs text-[#8E877B]">{ingredientText}</p>
+                      <p className="text-xs text-[#E3C98B]">
+                        -&gt; {recipe.outputItemName ?? recipe.outputItemTemplateId} x{recipe.outputQuantity}
+                      </p>
+                      {missingMaterials ? (
+                        <p className="mt-1 text-xs italic text-[#8E877B]">Missing materials</p>
+                      ) : null}
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          disabled={
+                            missingMaterials ||
+                            controlsDisabled ||
+                            isTurnProcessing
+                          }
+                          onClick={() =>
+                            triggerIntent({
+                              source: "button",
+                              actionType: "craft",
+                              targetId: null,
+                              itemId: recipe.id,
+                              rawText: `Craft ${recipe.name}`
+                            })
+                          }
+                          className="ell-btn-primary px-2 py-1 text-xs font-semibold disabled:opacity-50"
+                        >
+                          Craft
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="italic text-[#8E877B]">No recipes available.</p>
+            )}
+          </CollapsibleSection>
+        ) : null}
 
         <CollapsibleSection
           title="Inventory"

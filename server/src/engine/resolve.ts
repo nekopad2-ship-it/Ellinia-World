@@ -92,6 +92,7 @@ export type CampaignResolutionState = {
   location: {
     id: string;
     isSafe: boolean;
+    craftingStations: string[];
   };
   inventory: InventoryWithTemplate[];
   activeQuests: ActiveQuestWithTemplate[];
@@ -106,6 +107,17 @@ export type CampaignResolutionState = {
     damageStat: AttackStat;
     effectType: "damage" | "buff" | "debuff" | "utility" | "none";
     effectDurationRounds: number;
+  }>;
+  recipes: Array<{
+    id: string;
+    name: string;
+    station: string;
+    requiredClassId: string;
+    ingredientsJson: string;
+    outputItemTemplateId: string;
+    outputQuantity: number;
+    description: string;
+    outputItemName: string;
   }>;
   companions: Array<{
     id: string;
@@ -140,9 +152,11 @@ type ResolutionUpdates = {
   }>;
   inventory: Array<{
     id: string;
+    itemTemplateId?: string;
     quantity?: number;
     isEquipped?: boolean;
     delete?: boolean;
+    create?: boolean;
   }>;
   quests: Array<{
     id: string;
@@ -843,6 +857,127 @@ function resolveEquip(state: CampaignResolutionState): ResolutionOutput {
   return output;
 }
 
+function resolveCraft(state: CampaignResolutionState): ResolutionOutput {
+  const output = makeBaseOutput(state);
+  if (state.scene.locationId !== "henesys-town") {
+    return reject(output, "There is no crafting station here.");
+  }
+
+  const recipeId = state.intent.itemId;
+  if (!recipeId) {
+    return reject(output, "You don't know that recipe.");
+  }
+
+  const recipe = state.recipes.find((entry) => entry.id === recipeId);
+  if (!recipe) {
+    return reject(output, "You don't know that recipe.");
+  }
+
+  if (recipe.requiredClassId !== state.player.classId) {
+    return reject(output, "You lack the skill to use this station.");
+  }
+
+  if (!state.location.craftingStations.includes(recipe.station)) {
+    return reject(output, "The required station is not available here.");
+  }
+
+  const ingredients = (() => {
+    try {
+      const parsed = JSON.parse(recipe.ingredientsJson) as Array<{
+        itemTemplateId?: string;
+        quantity?: number;
+      }>;
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  })()
+    .map((entry) => ({
+      itemTemplateId: String(entry.itemTemplateId ?? ""),
+      quantity: Number(entry.quantity ?? 0)
+    }))
+    .filter((entry) => entry.itemTemplateId.length > 0 && entry.quantity > 0);
+
+  const inventoryByItemId = new Map<string, number>();
+  for (const row of state.inventory) {
+    inventoryByItemId.set(
+      row.itemTemplateId,
+      (inventoryByItemId.get(row.itemTemplateId) ?? 0) + row.quantity
+    );
+  }
+
+  const missingIngredient = ingredients.find(
+    (ingredient) => (inventoryByItemId.get(ingredient.itemTemplateId) ?? 0) < ingredient.quantity
+  );
+  if (missingIngredient) {
+    return reject(output, "You are missing the required materials.");
+  }
+
+  for (const ingredient of ingredients) {
+    let remaining = ingredient.quantity;
+    const stacks = state.inventory
+      .filter((row) => row.itemTemplateId === ingredient.itemTemplateId && row.quantity > 0)
+      .sort((a, b) => b.quantity - a.quantity);
+
+    for (const stack of stacks) {
+      if (remaining <= 0) break;
+      const take = Math.min(stack.quantity, remaining);
+      const nextQty = stack.quantity - take;
+      remaining -= take;
+
+      output.updates.inventory.push({
+        id: stack.id,
+        quantity: nextQty,
+        delete: nextQty <= 0
+      });
+    }
+
+    const quantityBefore = inventoryByItemId.get(ingredient.itemTemplateId) ?? 0;
+    const quantityAfter = Math.max(0, quantityBefore - ingredient.quantity);
+    inventoryByItemId.set(ingredient.itemTemplateId, quantityAfter);
+    output.resolvedResult.changes.push({
+      type: "item",
+      itemId: ingredient.itemTemplateId,
+      delta: -ingredient.quantity,
+      quantity: quantityAfter
+    });
+  }
+
+  const existingOutputStack = state.inventory.find(
+    (row) => row.itemTemplateId === recipe.outputItemTemplateId
+  );
+  if (existingOutputStack) {
+    output.updates.inventory.push({
+      id: existingOutputStack.id,
+      quantity: existingOutputStack.quantity + recipe.outputQuantity
+    });
+  } else {
+    output.updates.inventory.push({
+      id: crypto.randomUUID(),
+      itemTemplateId: recipe.outputItemTemplateId,
+      quantity: recipe.outputQuantity,
+      isEquipped: false,
+      create: true
+    });
+  }
+
+  output.resolvedResult.changes.push({
+    type: "item",
+    itemId: recipe.outputItemTemplateId,
+    delta: recipe.outputQuantity,
+    quantity:
+      (inventoryByItemId.get(recipe.outputItemTemplateId) ?? 0) + recipe.outputQuantity
+  });
+  output.resolvedResult.changes.push({
+    type: "craft",
+    recipeId: recipe.id,
+    recipeName: recipe.name,
+    outputItemName: recipe.outputItemName
+  });
+
+  return output;
+}
+
 function resolveUseSkill(state: CampaignResolutionState): ResolutionOutput {
   const output = makeBaseOutput(state);
   const skillTemplateId = state.intent.itemId;
@@ -1034,6 +1169,7 @@ export function resolve(intent: PlayerIntent, state: CampaignResolutionState): R
   else if (intent.actionType === "use-item") output = resolveUseItem(state);
   else if (intent.actionType === "use-skill") output = resolveUseSkill(state);
   else if (intent.actionType === "equip") output = resolveEquip(state);
+  else if (intent.actionType === "craft") output = resolveCraft(state);
   else if (intent.actionType === "travel") output = resolveTravel(state);
   else output = reject(makeBaseOutput(state), "That action cannot be resolved right now.");
 
@@ -1116,6 +1252,17 @@ export async function persistResolution(
     }
 
     for (const invPatch of resolution.updates.inventory) {
+      if (invPatch.create) {
+        if (!invPatch.itemTemplateId || invPatch.quantity === undefined) continue;
+        await tx.insert(inventoryItems).values({
+          id: invPatch.id,
+          campaignId,
+          itemTemplateId: invPatch.itemTemplateId,
+          quantity: invPatch.quantity,
+          isEquipped: invPatch.isEquipped ?? false
+        });
+        continue;
+      }
       if (invPatch.delete) {
         await tx.delete(inventoryItems).where(eq(inventoryItems.id, invPatch.id));
         continue;

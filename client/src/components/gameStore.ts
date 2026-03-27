@@ -10,7 +10,7 @@ export type StoryEntry = {
   companionLines: string[];
 };
 
-type HudSection = "skills" | "inventory" | "quests" | "companions";
+type HudSection = "skills" | "crafting" | "inventory" | "quests" | "companions";
 
 type GameState = {
   currentScreen: "campaign-select" | "game";
@@ -115,6 +115,7 @@ export const useGameStore = create<GameState>((set) => ({
   inputText: "",
   sections: {
     skills: true,
+    crafting: true,
     inventory: true,
     quests: true,
     companions: true

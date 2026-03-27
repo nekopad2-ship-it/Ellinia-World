@@ -1,5 +1,6 @@
-import { desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
+import { z } from "zod";
 import {
   campaignIdParamSchema,
   createCampaignBodySchema
@@ -10,10 +11,12 @@ import {
   classTemplates,
   companionState,
   inventoryItems,
+  itemTemplates,
   locations,
   npcTemplates,
   playerState,
   questProgress,
+  recipeTemplates,
   sceneState,
   turnHistory,
   unlockedSkills
@@ -37,6 +40,15 @@ const baseStats = {
   wisdom: 10,
   charisma: 10
 };
+
+const personaPatchSchema = z.object({
+  name: z.string().min(1).optional(),
+  personality: z.string().optional(),
+  description: z.string().optional(),
+  scenario: z.string().optional(),
+  backstory: z.string().optional(),
+  classId: z.string().optional()
+});
 
 function deriveStartingStats(primaryAttackStat: string): StartingStats {
   const stats: StartingStats = {
@@ -308,6 +320,187 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
     } catch (error) {
       request.log.error(error);
       return reply.status(500).send({ error: "Failed to load campaign state." });
+    }
+  });
+
+  app.patch("/campaigns/:id/persona", async (request, reply) => {
+    const paramsResult = campaignIdParamSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+
+    const bodyResult = personaPatchSchema.safeParse(request.body);
+    if (!bodyResult.success) {
+      return reply.status(400).send({ error: bodyResult.error.flatten() });
+    }
+
+    const { id } = paramsResult.data;
+    const patch = bodyResult.data;
+
+    try {
+      const [campaign] = await db
+        .select({ id: campaigns.id })
+        .from(campaigns)
+        .where(eq(campaigns.id, id))
+        .limit(1);
+      if (!campaign) {
+        return reply.status(404).send({ error: "Campaign not found." });
+      }
+
+      const [player] = await db
+        .select()
+        .from(playerState)
+        .where(eq(playerState.campaignId, id))
+        .limit(1);
+      if (!player) {
+        return reply.status(404).send({ error: "Player state not found." });
+      }
+
+      let classRow = await db
+        .select({
+          id: classTemplates.id,
+          baseAc: classTemplates.baseAc
+        })
+        .from(classTemplates)
+        .where(eq(classTemplates.id, player.classId))
+        .limit(1);
+      if (!classRow[0]) {
+        return reply.status(404).send({ error: "Current class template missing." });
+      }
+
+      if (patch.classId !== undefined) {
+        classRow = await db
+          .select({
+            id: classTemplates.id,
+            baseAc: classTemplates.baseAc
+          })
+          .from(classTemplates)
+          .where(eq(classTemplates.id, patch.classId))
+          .limit(1);
+        if (!classRow[0]) {
+          return reply.status(404).send({ error: "Class not found." });
+        }
+      }
+
+      const [equippedArmor] = await db
+        .select({
+          acBonus: itemTemplates.acBonus
+        })
+        .from(inventoryItems)
+        .innerJoin(itemTemplates, eq(inventoryItems.itemTemplateId, itemTemplates.id))
+        .where(
+          and(
+            eq(inventoryItems.campaignId, id),
+            eq(inventoryItems.isEquipped, true),
+            eq(itemTemplates.itemType, "armor")
+          )
+        )
+        .limit(1);
+
+      const armorBonus = equippedArmor?.acBonus ?? 0;
+      const acCurrent = classRow[0].baseAc + armorBonus;
+
+      const updatePatch: Partial<{
+        name: string;
+        personality: string;
+        description: string;
+        scenario: string;
+        backstory: string;
+        classId: string;
+      }> = {};
+      if (patch.name !== undefined) updatePatch.name = patch.name;
+      if (patch.personality !== undefined) updatePatch.personality = patch.personality;
+      if (patch.description !== undefined) updatePatch.description = patch.description;
+      if (patch.scenario !== undefined) updatePatch.scenario = patch.scenario;
+      if (patch.backstory !== undefined) updatePatch.backstory = patch.backstory;
+      if (patch.classId !== undefined) updatePatch.classId = classRow[0].id;
+
+      if (Object.keys(updatePatch).length > 0) {
+        await db.update(playerState).set(updatePatch).where(eq(playerState.campaignId, id));
+      }
+
+      const [updatedPlayer] = await db
+        .select()
+        .from(playerState)
+        .where(eq(playerState.campaignId, id))
+        .limit(1);
+      if (!updatedPlayer) {
+        return reply.status(404).send({ error: "Updated player state not found." });
+      }
+
+      return reply.status(200).send({
+        ...updatedPlayer,
+        acCurrent
+      });
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to update persona." });
+    }
+  });
+
+  app.get("/campaigns/:id/recipes", async (request, reply) => {
+    const paramsResult = campaignIdParamSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+
+    const { id } = paramsResult.data;
+
+    try {
+      const [campaign] = await db
+        .select({ id: campaigns.id })
+        .from(campaigns)
+        .where(eq(campaigns.id, id))
+        .limit(1);
+      if (!campaign) {
+        return reply.status(404).send({ error: "Campaign not found." });
+      }
+
+      const [player] = await db
+        .select({ classId: playerState.classId })
+        .from(playerState)
+        .where(eq(playerState.campaignId, id))
+        .limit(1);
+      if (!player) {
+        return reply.status(404).send({ error: "Player state not found." });
+      }
+
+      const rows = await db
+        .select({
+          id: recipeTemplates.id,
+          name: recipeTemplates.name,
+          station: sql<string>`coalesce(${recipeTemplates.station}, 'forge')`,
+          requiredClassId:
+            sql<string>`coalesce(${recipeTemplates.requiredClassId}, ${recipeTemplates.requiredClass})`,
+          ingredientsJson: recipeTemplates.ingredientsJson,
+          outputItemTemplateId:
+            sql<string>`coalesce(${recipeTemplates.outputItemTemplateId}, ${recipeTemplates.outputItemId})`,
+          outputQuantity: recipeTemplates.outputQuantity,
+          description: sql<string>`coalesce(${recipeTemplates.description}, 'A crafted item.')`
+        })
+        .from(recipeTemplates)
+        .where(
+          sql`coalesce(${recipeTemplates.requiredClassId}, ${recipeTemplates.requiredClass}) = ${player.classId}`
+        );
+
+      const hydrated = await Promise.all(
+        rows.map(async (row) => {
+          const [outputItem] = await db
+            .select({ name: itemTemplates.name })
+            .from(itemTemplates)
+            .where(eq(itemTemplates.id, row.outputItemTemplateId))
+            .limit(1);
+          return {
+            ...row,
+            outputItemName: outputItem?.name ?? row.outputItemTemplateId
+          };
+        })
+      );
+
+      return reply.status(200).send(hydrated);
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to load recipes." });
     }
   });
 };

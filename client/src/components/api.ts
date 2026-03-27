@@ -37,6 +37,21 @@ export type SkillTemplate = {
   effectDurationRounds: number;
 };
 
+export type RecipeTemplate = {
+  id: string;
+  name: string;
+  station: "forge" | "alchemy-table";
+  requiredClassId: string;
+  ingredientsJson: Array<{
+    itemTemplateId: string;
+    quantity: number;
+  }>;
+  outputItemTemplateId: string;
+  outputItemName?: string;
+  outputQuantity: number;
+  description: string;
+};
+
 export type CampaignState = {
   campaign: {
     id: string;
@@ -49,6 +64,10 @@ export type CampaignState = {
     campaignId: string;
     name: string;
     classId: string;
+    personality: string;
+    description: string;
+    scenario: string;
+    backstory: string;
     hpCurrent: number;
     hpMax: number;
     level: number;
@@ -194,6 +213,42 @@ export function getItemTemplates() {
 
 export function getSkillTemplates() {
   return fetchJson<SkillTemplate[]>("/skills");
+}
+
+export async function getCraftingRecipes(campaignId: string): Promise<RecipeTemplate[]> {
+  const rows = await fetchJson<
+    Array<{
+      id: string;
+      name: string;
+      station: "forge" | "alchemy-table";
+      requiredClassId: string;
+      ingredientsJson: string;
+      outputItemTemplateId: string;
+      outputItemName?: string;
+      outputQuantity: number;
+      description: string;
+    }>
+  >(`/campaigns/${campaignId}/recipes`);
+
+  return rows.map((row) => ({
+    ...row,
+    ingredientsJson: (() => {
+      try {
+        const parsed = JSON.parse(row.ingredientsJson) as Array<{
+          itemTemplateId?: string;
+          quantity?: number;
+        }>;
+        return Array.isArray(parsed)
+          ? parsed.map((entry) => ({
+              itemTemplateId: String(entry.itemTemplateId ?? ""),
+              quantity: Number(entry.quantity ?? 0)
+            }))
+          : [];
+      } catch {
+        return [];
+      }
+    })()
+  }));
 }
 
 export function getCampaignState(campaignId: string) {
@@ -342,5 +397,23 @@ export function talkToCompanion(campaignId: string, npcId: string) {
     resolvedResult: ResolvedResult;
   }>(`/campaigns/${campaignId}/companions/${npcId}/talk`, {
     method: "POST"
+  });
+}
+
+export async function updatePersona(
+  campaignId: string,
+  patch: {
+    name?: string;
+    personality?: string;
+    description?: string;
+    scenario?: string;
+    backstory?: string;
+    classId?: string;
+  }
+): Promise<void> {
+  await fetchJson(`/campaigns/${campaignId}/persona`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch)
   });
 }

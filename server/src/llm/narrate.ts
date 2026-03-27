@@ -4,6 +4,7 @@ const DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
 const DEEPSEEK_MODEL = "deepseek-chat";
 
 function buildPrompt(request: NarrationRequest): string {
+  const hasCraftChange = request.resolvedResult.changes.some((change) => change.type === "craft");
   return `[SYSTEM]
 You are the narrator of Ellinia, a dark fantasy isekai RPG.
 Write in the style of C.S. Pacat - controlled, restrained,
@@ -30,7 +31,8 @@ If companions are present, include natural reactions,
 dialogue fragments, or observations from them.
 Never invent companion mechanical outcomes.
 If a quest-complete change is present, narrate closure
-as an in-world turning point, never as a UI notification.`;
+as an in-world turning point, never as a UI notification.
+${hasCraftChange ? "If this turn is crafting, emphasize the station's sensory atmosphere and the satisfaction of making the item." : ""}`;
 }
 
 export async function narrate(input: NarrationRequest): Promise<string> {
@@ -74,4 +76,3 @@ export async function narrate(input: NarrationRequest): Promise<string> {
 
   return narration;
 }
-

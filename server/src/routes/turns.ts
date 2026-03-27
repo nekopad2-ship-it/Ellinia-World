@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
 import {
   narrationRequestSchema,
@@ -17,6 +17,7 @@ import {
   playerState,
   questProgress,
   questTemplates,
+  recipeTemplates,
   skillTemplates,
   sceneState,
   turnHistory,
@@ -238,6 +239,29 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         .innerJoin(questTemplates, eq(questProgress.questTemplateId, questTemplates.id))
         .where(and(eq(questProgress.campaignId, id), eq(questProgress.status, "active")));
 
+      const recipes = await db
+        .select({
+          id: recipeTemplates.id,
+          name: recipeTemplates.name,
+          station: sql<string>`coalesce(${recipeTemplates.station}, 'forge')`,
+          requiredClassId:
+            sql<string>`coalesce(${recipeTemplates.requiredClassId}, ${recipeTemplates.requiredClass})`,
+          ingredientsJson: recipeTemplates.ingredientsJson,
+          outputItemTemplateId:
+            sql<string>`coalesce(${recipeTemplates.outputItemTemplateId}, ${recipeTemplates.outputItemId})`,
+          outputQuantity: recipeTemplates.outputQuantity,
+          description: sql<string>`coalesce(${recipeTemplates.description}, 'A crafted item.')`,
+          outputItemName: itemTemplates.name
+        })
+        .from(recipeTemplates)
+        .leftJoin(
+          itemTemplates,
+          eq(
+            itemTemplates.id,
+            sql<string>`coalesce(${recipeTemplates.outputItemTemplateId}, ${recipeTemplates.outputItemId})`
+          )
+        );
+
       const activeEnemies = (() => {
         try {
           const parsed = JSON.parse(scene.activeEnemiesJson) as Array<{
@@ -344,10 +368,23 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         player,
         classTemplate,
         scene,
-        location,
+        location: {
+          ...location,
+          craftingStations: (() => {
+            try {
+              return JSON.parse(location.craftingStations ?? "[]") as string[];
+            } catch {
+              return [];
+            }
+          })()
+        },
         inventory,
         activeQuests,
         unlockedSkills: unlockedSkillState,
+        recipes: recipes.map((row) => ({
+          ...row,
+          outputItemName: row.outputItemName ?? row.outputItemTemplateId
+        })),
         companions: companions.map((companion) => ({
           id: companion.id,
           npcTemplateId: companion.npcTemplateId,
@@ -393,6 +430,17 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         return reply.status(200).send(deathResponse(playerName));
       }
 
+      const craftChange = resolution.resolvedResult.changes.find(
+        (change) => change.type === "craft"
+      );
+      const craftedRecipe =
+        effectiveIntent.actionType === "craft" && craftChange
+          ? recipes.find((recipe) => recipe.id === String(craftChange.recipeId))
+          : undefined;
+      const dokyeomActive = resolution.updatedCompanions.some(
+        (companion) => companion.isActive && companion.npcTemplateId === "dokyeom"
+      );
+
       const narrationRequest = narrationRequestSchema.parse({
         resolvedResult: resolution.resolvedResult,
         sceneContext: {
@@ -410,7 +458,19 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
             hpCurrent: companion.hpCurrent,
             hpMax: companion.hpMax,
             isActive: companion.isActive
-            }))
+            })),
+          craftingContext:
+            effectiveIntent.actionType === "craft" && craftedRecipe
+              ? {
+                  recipeName: craftedRecipe.name,
+                  recipeDescription: craftedRecipe.description,
+                  station: craftedRecipe.station,
+                  outputItemName: craftedRecipe.outputItemName ?? craftedRecipe.outputItemTemplateId,
+                  companionNote: dokyeomActive
+                    ? "Dokyeom is active and may be referenced naturally as the Blacksmith companion."
+                    : "Dokyeom is not currently active."
+                }
+              : undefined
         },
         recentHistory: recentTurns
           .slice()
