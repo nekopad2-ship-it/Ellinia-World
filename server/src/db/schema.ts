@@ -1,0 +1,280 @@
+import { sql } from "drizzle-orm";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const classTemplates = sqliteTable("class_templates", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description").notNull(),
+  baseAc: integer("base_ac").notNull(),
+  primaryAttackStat: text("primary_attack_stat", {
+    enum: ["str", "dex", "int", "wis", "none"]
+  }).notNull(),
+  attackBonus: integer("attack_bonus").notNull(),
+  isSupport: integer("is_support", { mode: "boolean" }).notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const skillTemplates = sqliteTable("skill_templates", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description").notNull(),
+  classId: text("class_id")
+    .notNull()
+    .references(() => classTemplates.id),
+  cooldownRounds: integer("cooldown_rounds").notNull(),
+  damageBase: integer("damage_base").notNull(),
+  damageStat: text("damage_stat", {
+    enum: ["str", "dex", "int", "wis", "none"]
+  }).notNull(),
+  effectType: text("effect_type", {
+    enum: ["damage", "buff", "debuff", "utility", "none"]
+  }).notNull(),
+  effectDurationRounds: integer("effect_duration_rounds").notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const monsterTemplates = sqliteTable("monster_templates", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description").notNull(),
+  hp: integer("hp").notNull(),
+  ac: integer("ac").notNull(),
+  attackBonus: integer("attack_bonus").notNull(),
+  damageBase: integer("damage_base").notNull(),
+  damageStat: text("damage_stat", {
+    enum: ["str", "dex", "int", "wis", "none"]
+  }).notNull(),
+  xpReward: integer("xp_reward").notNull(),
+  lootTableJson: text("loot_table_json").notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const itemTemplates = sqliteTable("item_templates", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description").notNull(),
+  itemType: text("item_type", {
+    enum: ["weapon", "armor", "consumable", "material", "quest"]
+  }).notNull(),
+  damageBase: integer("damage_base"),
+  damageStat: text("damage_stat", {
+    enum: ["str", "dex", "int", "wis", "none"]
+  }),
+  acBonus: integer("ac_bonus"),
+  effectJson: text("effect_json"),
+  value: integer("value").notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const recipeTemplates = sqliteTable("recipe_templates", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  outputItemId: text("output_item_id")
+    .notNull()
+    .references(() => itemTemplates.id),
+  outputQuantity: integer("output_quantity").notNull(),
+  ingredientsJson: text("ingredients_json").notNull(),
+  requiredClass: text("required_class").references(() => classTemplates.id),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const locations = sqliteTable("locations", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description").notNull(),
+  isSafe: integer("is_safe", { mode: "boolean" }).notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const questTemplates = sqliteTable("quest_templates", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description").notNull(),
+  questType: text("quest_type", {
+    enum: ["kill", "delivery", "escort"]
+  }).notNull(),
+  objectiveJson: text("objective_json").notNull(),
+  xpReward: integer("xp_reward").notNull(),
+  itemRewardId: text("item_reward_id").references(() => itemTemplates.id),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const npcTemplates = sqliteTable("npc_templates", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description").notNull(),
+  personality: text("personality").notNull(),
+  scenario: text("scenario").notNull(),
+  backstory: text("backstory").notNull(),
+  classId: text("class_id")
+    .notNull()
+    .references(() => classTemplates.id),
+  isCompanion: integer("is_companion", { mode: "boolean" }).notNull(),
+  hp: integer("hp").notNull(),
+  ac: integer("ac").notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const campaigns = sqliteTable("campaigns", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull(),
+  updatedAt: text("updated_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const playerState = sqliteTable("player_state", {
+  id: text("id").primaryKey(),
+  campaignId: text("campaign_id")
+    .notNull()
+    .references(() => campaigns.id)
+    .unique(),
+  name: text("name").notNull(),
+  classId: text("class_id")
+    .notNull()
+    .references(() => classTemplates.id),
+  personality: text("personality").notNull(),
+  description: text("description").notNull(),
+  scenario: text("scenario").notNull(),
+  backstory: text("backstory").notNull(),
+  hpCurrent: integer("hp_current").notNull(),
+  hpMax: integer("hp_max").notNull(),
+  level: integer("level").notNull(),
+  xpCurrent: integer("xp_current").notNull(),
+  xpToNextLevel: integer("xp_to_next_level").notNull(),
+  strength: integer("strength").notNull(),
+  dexterity: integer("dexterity").notNull(),
+  constitution: integer("constitution").notNull(),
+  intelligence: integer("intelligence").notNull(),
+  wisdom: integer("wisdom").notNull(),
+  charisma: integer("charisma").notNull(),
+  currentLocationId: text("current_location_id")
+    .notNull()
+    .references(() => locations.id),
+  gold: integer("gold").notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull(),
+  updatedAt: text("updated_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const inventoryItems = sqliteTable("inventory_items", {
+  id: text("id").primaryKey(),
+  campaignId: text("campaign_id")
+    .notNull()
+    .references(() => campaigns.id),
+  itemTemplateId: text("item_template_id")
+    .notNull()
+    .references(() => itemTemplates.id),
+  quantity: integer("quantity").notNull(),
+  isEquipped: integer("is_equipped", { mode: "boolean" }).notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const unlockedSkills = sqliteTable("unlocked_skills", {
+  id: text("id").primaryKey(),
+  campaignId: text("campaign_id")
+    .notNull()
+    .references(() => campaigns.id),
+  skillTemplateId: text("skill_template_id")
+    .notNull()
+    .references(() => skillTemplates.id),
+  cooldownRemaining: integer("cooldown_remaining").notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const questProgress = sqliteTable("quest_progress", {
+  id: text("id").primaryKey(),
+  campaignId: text("campaign_id")
+    .notNull()
+    .references(() => campaigns.id),
+  questTemplateId: text("quest_template_id")
+    .notNull()
+    .references(() => questTemplates.id),
+  status: text("status", {
+    enum: ["active", "completed", "failed"]
+  }).notNull(),
+  progressJson: text("progress_json").notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull(),
+  updatedAt: text("updated_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const companionState = sqliteTable("companion_state", {
+  id: text("id").primaryKey(),
+  campaignId: text("campaign_id")
+    .notNull()
+    .references(() => campaigns.id),
+  npcTemplateId: text("npc_template_id")
+    .notNull()
+    .references(() => npcTemplates.id),
+  isActive: integer("is_active", { mode: "boolean" }).notNull(),
+  hpCurrent: integer("hp_current").notNull(),
+  hpMax: integer("hp_max").notNull(),
+  relationshipValue: integer("relationship_value").notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull(),
+  updatedAt: text("updated_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const turnHistory = sqliteTable("turn_history", {
+  id: text("id").primaryKey(),
+  campaignId: text("campaign_id")
+    .notNull()
+    .references(() => campaigns.id),
+  turnNumber: integer("turn_number").notNull(),
+  playerInput: text("player_input").notNull(),
+  narration: text("narration").notNull(),
+  resolvedResultJson: text("resolved_result_json").notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const sceneState = sqliteTable("scene_state", {
+  id: text("id").primaryKey(),
+  campaignId: text("campaign_id")
+    .notNull()
+    .references(() => campaigns.id)
+    .unique(),
+  locationId: text("location_id")
+    .notNull()
+    .references(() => locations.id),
+  activeEnemiesJson: text("active_enemies_json").notNull(),
+  sceneDescription: text("scene_description").notNull(),
+  inCombat: integer("in_combat", { mode: "boolean" }).notNull(),
+  updatedAt: text("updated_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});

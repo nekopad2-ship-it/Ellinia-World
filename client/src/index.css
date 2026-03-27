@@ -1,0 +1,106 @@
+@import url("https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&family=Cormorant+Garamond:wght@400;500;600&family=Inter:wght@400;500;600&display=swap");
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --ell-bg: #0b0d12;
+    --ell-surface: #11141b;
+    --ell-surface-soft: #141820;
+    --ell-surface-alt: #1a1f28;
+    --ell-border: #2a3140;
+    --ell-border-accent: #5a4a2a;
+    --ell-text: #f2eee6;
+    --ell-text-soft: #c8c0b2;
+    --ell-text-muted: #8e877b;
+    --ell-gold: #e3c98b;
+    --ell-danger: #8f232b;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+
+  body {
+    background: var(--ell-bg);
+    color: var(--ell-text);
+    font-family: "Inter", sans-serif;
+  }
+}
+
+@layer components {
+  .ell-panel {
+    border-radius: 16px;
+    border: 1px solid var(--ell-border);
+    background: color-mix(in srgb, var(--ell-surface-soft) 92%, transparent);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+  }
+
+  .ell-panel-accent {
+    border: 1px solid var(--ell-border-accent);
+    background: color-mix(in srgb, var(--ell-surface) 96%, transparent);
+    border-radius: 18px;
+  }
+
+  .ell-kicker {
+    font-size: 11px;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--ell-text-muted);
+    font-family: "Inter", sans-serif;
+  }
+
+  .ell-title {
+    font-family: "Cinzel", "Times New Roman", serif;
+    letter-spacing: 0.14em;
+    color: var(--ell-gold);
+  }
+
+  .ell-prose {
+    font-family: "Cormorant Garamond", Georgia, serif;
+    color: var(--ell-text-soft);
+  }
+
+  .ell-btn-primary {
+    border-radius: 10px;
+    border: 1px solid var(--ell-border-accent);
+    background: color-mix(in srgb, var(--ell-gold) 25%, var(--ell-surface-soft));
+    color: var(--ell-gold);
+    transition: all 120ms ease;
+  }
+
+  .ell-btn-primary:hover {
+    border-color: var(--ell-gold);
+    background: color-mix(in srgb, var(--ell-gold) 32%, var(--ell-surface-soft));
+  }
+
+  .ell-btn-secondary {
+    border-radius: 10px;
+    border: 1px solid var(--ell-border);
+    background: color-mix(in srgb, var(--ell-surface-soft) 90%, transparent);
+    color: var(--ell-text-soft);
+    transition: all 120ms ease;
+  }
+
+  .ell-btn-secondary:hover {
+    border-color: var(--ell-border-accent);
+  }
+
+  .animate-pulse-soft {
+    animation: ell-pulse 1.2s ease-in-out infinite;
+  }
+}
+
+@keyframes ell-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.75;
+  }
+}

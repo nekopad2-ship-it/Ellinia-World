@@ -1,0 +1,357 @@
+import { and, desc, eq, ne } from "drizzle-orm";
+import type { FastifyPluginAsync } from "fastify";
+import { z } from "zod";
+import { campaignIdParamSchema } from "@ellinia/shared";
+import { db } from "../db/client.js";
+import {
+  campaigns,
+  classTemplates,
+  companionState,
+  npcTemplates,
+  playerState,
+  turnHistory
+} from "../db/schema.js";
+
+const DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
+const DEEPSEEK_MODEL = "deepseek-chat";
+
+const companionParamsSchema = campaignIdParamSchema.extend({
+  npcId: z.string().min(1)
+});
+
+async function narrateCompanionTalk(input: {
+  playerName: string;
+  playerClass: string;
+  companionName: string;
+  companionClass: string;
+  companionPersonality: string;
+  relationshipValue: number;
+  recentHistory: string[];
+}) {
+  const apiKey = process.env.DEEPSEEK_API_KEY;
+  if (!apiKey) {
+    throw new Error("Missing DEEPSEEK_API_KEY in environment.");
+  }
+
+  const prompt = `[SYSTEM]
+You are the narrator of Ellinia, a dark fantasy isekai RPG.
+Write a short dialogue exchange between player and companion.
+Keep it to 1-2 short paragraphs.
+No mechanics or numbers.
+Keep voices distinct and grounded.
+
+[PLAYER]
+Name: ${input.playerName}
+Class: ${input.playerClass}
+
+[COMPANION]
+Name: ${input.companionName}
+Class: ${input.companionClass}
+Personality: ${input.companionPersonality}
+Relationship value: ${input.relationshipValue}
+
+[RECENT HISTORY]
+${JSON.stringify(input.recentHistory)}
+`;
+
+  const response = await fetch(DEEPSEEK_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`
+    },
+    body: JSON.stringify({
+      model: DEEPSEEK_MODEL,
+      messages: [{ role: "user", content: prompt }],
+      max_tokens: 220,
+      temperature: 1.0,
+      top_p: 1.0
+    })
+  });
+
+  if (!response.ok) {
+    const errorBody = await response.text();
+    throw new Error(
+      `DeepSeek API error (${response.status} ${response.statusText}): ${errorBody}`
+    );
+  }
+
+  const payload = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const narration = payload.choices?.[0]?.message?.content?.trim();
+  if (!narration) {
+    throw new Error("DeepSeek API returned no dialogue content.");
+  }
+  return narration;
+}
+
+export const companionsRoute: FastifyPluginAsync = async (app) => {
+  app.post("/campaigns/:id/companions/:npcId/activate", async (request, reply) => {
+    const paramsResult = companionParamsSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+
+    const { id: campaignId, npcId } = paramsResult.data;
+
+    try {
+      const [campaign] = await db
+        .select({ id: campaigns.id })
+        .from(campaigns)
+        .where(eq(campaigns.id, campaignId))
+        .limit(1);
+      if (!campaign) return reply.status(404).send({ error: "Campaign not found." });
+
+      const [npc] = await db
+        .select({
+          id: npcTemplates.id,
+          isCompanion: npcTemplates.isCompanion,
+          hp: npcTemplates.hp
+        })
+        .from(npcTemplates)
+        .where(eq(npcTemplates.id, npcId))
+        .limit(1);
+      if (!npc || !npc.isCompanion) {
+        return reply.status(404).send({ error: "Companion NPC not found." });
+      }
+
+      const [existing] = await db
+        .select()
+        .from(companionState)
+        .where(
+          and(
+            eq(companionState.campaignId, campaignId),
+            eq(companionState.npcTemplateId, npcId)
+          )
+        )
+        .limit(1);
+
+      if (existing && existing.hpCurrent <= 0) {
+        return reply.status(400).send({ error: "This companion has fallen." });
+      }
+
+      const activeCompanions = await db
+        .select({ id: companionState.id })
+        .from(companionState)
+        .where(
+          and(
+            eq(companionState.campaignId, campaignId),
+            eq(companionState.isActive, true),
+            ne(companionState.npcTemplateId, npcId)
+          )
+        );
+      if (activeCompanions.length >= 2) {
+        return reply.status(400).send({ error: "You can only have two active companions." });
+      }
+
+      if (existing) {
+        await db
+          .update(companionState)
+          .set({
+            isActive: true,
+            hpCurrent: Math.max(1, existing.hpCurrent),
+            hpMax: npc.hp
+          })
+          .where(eq(companionState.id, existing.id));
+      } else {
+        await db.insert(companionState).values({
+          id: crypto.randomUUID(),
+          campaignId,
+          npcTemplateId: npcId,
+          isActive: true,
+          hpCurrent: npc.hp,
+          hpMax: npc.hp,
+          relationshipValue: 0
+        });
+      }
+
+      const [updated] = await db
+        .select()
+        .from(companionState)
+        .where(
+          and(
+            eq(companionState.campaignId, campaignId),
+            eq(companionState.npcTemplateId, npcId)
+          )
+        )
+        .limit(1);
+
+      return reply.status(200).send(updated);
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to activate companion." });
+    }
+  });
+
+  app.post("/campaigns/:id/companions/:npcId/deactivate", async (request, reply) => {
+    const paramsResult = companionParamsSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+    const { id: campaignId, npcId } = paramsResult.data;
+
+    try {
+      const [row] = await db
+        .select()
+        .from(companionState)
+        .where(
+          and(
+            eq(companionState.campaignId, campaignId),
+            eq(companionState.npcTemplateId, npcId)
+          )
+        )
+        .limit(1);
+
+      if (!row) {
+        return reply.status(404).send({ error: "Companion is not in this campaign." });
+      }
+
+      await db
+        .update(companionState)
+        .set({ isActive: false })
+        .where(eq(companionState.id, row.id));
+
+      const [updated] = await db
+        .select()
+        .from(companionState)
+        .where(eq(companionState.id, row.id))
+        .limit(1);
+
+      return reply.status(200).send(updated);
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to deactivate companion." });
+    }
+  });
+
+  app.post("/campaigns/:id/companions/:npcId/talk", async (request, reply) => {
+    const paramsResult = companionParamsSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+    const { id: campaignId, npcId } = paramsResult.data;
+
+    try {
+      const [[campaign], [player], [companionNpc], [companionRow], [playerClass], [companionClass]] =
+        await Promise.all([
+          db
+            .select({ id: campaigns.id })
+            .from(campaigns)
+            .where(eq(campaigns.id, campaignId))
+            .limit(1),
+          db
+            .select()
+            .from(playerState)
+            .where(eq(playerState.campaignId, campaignId))
+            .limit(1),
+          db
+            .select()
+            .from(npcTemplates)
+            .where(and(eq(npcTemplates.id, npcId), eq(npcTemplates.isCompanion, true)))
+            .limit(1),
+          db
+            .select()
+            .from(companionState)
+            .where(
+              and(
+                eq(companionState.campaignId, campaignId),
+                eq(companionState.npcTemplateId, npcId),
+                eq(companionState.isActive, true)
+              )
+            )
+            .limit(1),
+          db
+            .select({ name: classTemplates.name })
+            .from(classTemplates)
+            .innerJoin(playerState, eq(classTemplates.id, playerState.classId))
+            .where(eq(playerState.campaignId, campaignId))
+            .limit(1),
+          db
+            .select({ name: classTemplates.name })
+            .from(classTemplates)
+            .innerJoin(npcTemplates, eq(classTemplates.id, npcTemplates.classId))
+            .where(eq(npcTemplates.id, npcId))
+            .limit(1)
+        ]);
+
+      if (!campaign || !player) {
+        return reply.status(404).send({ error: "Campaign not found." });
+      }
+      if (!companionNpc || !companionRow) {
+        return reply.status(404).send({ error: "Active companion not found." });
+      }
+      if (companionRow.hpCurrent <= 0) {
+        return reply.status(400).send({ error: "This companion has fallen." });
+      }
+
+      const recentTurns = await db
+        .select({
+          turnNumber: turnHistory.turnNumber,
+          playerInput: turnHistory.playerInput,
+          narration: turnHistory.narration
+        })
+        .from(turnHistory)
+        .where(eq(turnHistory.campaignId, campaignId))
+        .orderBy(desc(turnHistory.turnNumber))
+        .limit(4);
+      const [lastTurn] = await db
+        .select({ turnNumber: turnHistory.turnNumber })
+        .from(turnHistory)
+        .where(eq(turnHistory.campaignId, campaignId))
+        .orderBy(desc(turnHistory.turnNumber))
+        .limit(1);
+      const nextTurnNumber = (lastTurn?.turnNumber ?? 0) + 1;
+
+      const narration = await narrateCompanionTalk({
+        playerName: player.name,
+        playerClass: playerClass?.name ?? player.classId,
+        companionName: companionNpc.name,
+        companionClass: companionClass?.name ?? companionNpc.classId,
+        companionPersonality: companionNpc.personality,
+        relationshipValue: companionRow.relationshipValue,
+        recentHistory: recentTurns
+          .slice()
+          .reverse()
+          .map((turn) => `Turn ${turn.turnNumber}: ${turn.playerInput}\n${turn.narration}`)
+      });
+
+      const relationshipValue = companionRow.relationshipValue + 1;
+      await db
+        .update(companionState)
+        .set({ relationshipValue })
+        .where(eq(companionState.id, companionRow.id));
+
+      const resolvedResult = {
+        success: true,
+        rejectionReason: null,
+        changes: [
+          {
+            type: "status",
+            target: companionNpc.id,
+            relationshipValue
+          }
+        ],
+        rollDetails: null
+      } as const;
+
+      await db.insert(turnHistory).values({
+        id: crypto.randomUUID(),
+        campaignId,
+        turnNumber: nextTurnNumber,
+        playerInput: `Talk to ${companionNpc.name}`,
+        narration,
+        resolvedResultJson: JSON.stringify(resolvedResult)
+      });
+
+      return reply.status(200).send({
+        narration,
+        resolvedResult
+      });
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to talk to companion." });
+    }
+  });
+};
+
