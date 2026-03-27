@@ -173,8 +173,8 @@ export function InputArea() {
   };
 
   return (
-    <section className="fixed inset-x-0 bottom-0 z-20 border-t border-[#2A3140] bg-[rgba(17,20,27,0.96)] backdrop-blur-sm">
-      <div className="mx-auto max-w-[1600px] p-4">
+    <section className="border-t border-[#2A3140] bg-[rgba(17,20,27,0.96)] backdrop-blur-sm">
+      <div className="mx-auto p-4">
       <div className="mb-3 flex flex-wrap gap-2">
         {quickActions.map((action) => (
           <button

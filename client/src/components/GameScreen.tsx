@@ -6,7 +6,7 @@ import { StoryFeed } from "./StoryFeed";
 import { DebugPanel } from "./DebugPanel";
 import { useGameStore } from "./gameStore";
 
-export function GameScreen() {
+export default function GameScreen() {
   const [isQuestBoardOpen, setQuestBoardOpen] = useState(false);
   const campaignId = useGameStore((state) => state.campaignId);
   const locationId = useGameStore((state) => state.campaignState?.sceneState?.locationId ?? null);
@@ -16,45 +16,46 @@ export function GameScreen() {
   const canVisitQuestBoard = locationId === "adventurers-guild";
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        height: "100vh",
-        overflow: "hidden",
-        backgroundColor: "#0B0D12"
-      }}
-      className="text-[#F2EEE6]"
-    >
-      <div style={{ flexShrink: 0 }}>
-        <header className="ell-panel-accent mx-auto mt-4 w-full max-w-[1600px] px-6 py-5">
-          <h1 className="ell-title text-xl md:text-2xl">Ellinia</h1>
-          <p className="ell-title mt-1 text-sm">{campaignName}</p>
-          {canVisitQuestBoard ? (
-            <button
-              type="button"
-              onClick={() => setQuestBoardOpen(true)}
-              disabled={controlsDisabled || isTurnProcessing}
-              className="ell-btn-primary mt-3 px-3 py-1 text-xs font-semibold uppercase tracking-[0.16em] disabled:opacity-50"
-            >
-              Visit Quest Board
-            </button>
-          ) : null}
-        </header>
-      </div>
+    <div style={{ position: 'relative'}}>
+      <div style={{ display: "flex", height: "100vh", overflow: "hidden", backgroundColor: "#0B0D12" }}>
+        <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, overflow: "hidden" }}>
+          <div style={{ flexShrink: 0 }}>
+            <header className="ell-panel-accent mx-auto mt-4 w-full max-w-[1600px] px-6 py-5">
+              <h1 className="ell-title text-xl text-[#F2EEE6] md:text-2xl">Ellinia</h1>
+              <p className="ell-title mt-1 text-sm text-[#F2EEE6]">{campaignName}</p>
+              {canVisitQuestBoard ? (
+                <button
+                  type="button"
+                  onClick={() => setQuestBoardOpen(true)}
+                  disabled={controlsDisabled || isTurnProcessing}
+                  className="ell-btn-primary mt-3 px-3 py-1 text-xs font-semibold uppercase tracking-[0.16em] disabled:opacity-50"
+                >
+                  Visit Quest Board
+                </button>
+              ) : null}
+            </header>
+          </div>
 
-      <div style={{ display: "flex", flex: 1, overflow: "hidden" }}>
-        <div style={{ flex: 1, overflowY: "auto", minWidth: 0 }}>
-          <StoryFeed />
+          <div style={{ flex: 1, overflowY: "auto", minHeight: 0 }}>
+            <StoryFeed />
+          </div>
+
+          <div style={{ flexShrink: 0 }}>
+            <InputArea />
+          </div>
         </div>
 
-        <div style={{ width: "380px", flexShrink: 0, overflowY: "auto", height: "100%" }}>
+        <div
+          style={{
+            width: "380px",
+            flexShrink: 0,
+            height: "100%",
+            overflowY: "auto",
+            borderLeft: "1px solid #2A3140"
+          }}
+        >
           <HudPanel />
         </div>
-      </div>
-
-      <div style={{ flexShrink: 0 }}>
-        <InputArea />
       </div>
 
       {campaignId ? (
@@ -70,3 +71,4 @@ export function GameScreen() {
   );
 }
 
+export { GameScreen };
