@@ -28,7 +28,9 @@ import { narrate } from "../llm/narrate.js";
 import { buildMemoryContext } from "../llm/memoryStack.js";
 import { buildTurnMetadata, parseMetadata, stringifyMetadata } from "../llm/chatMetadata.js";
 import {
+  buildVariantSnippet,
   buildWriterVariant,
+  isNearDuplicate,
   isAssistantRole,
   selectWriterVariant,
   upsertWriterVariantGroup
@@ -41,6 +43,17 @@ const editLastBodySchema = z.object({
 const selectVariantBodySchema = z.object({
   variantId: z.string().min(1)
 });
+
+const RETRY_ATTEMPT_TEMPERATURES = [1.2, 1.3, 1.4, 1.5] as const;
+const DISTINCT_VARIANT_ERROR_CODE = "distinct_variant_unavailable";
+
+class DistinctVariantUnavailableError extends Error {
+  readonly code = DISTINCT_VARIANT_ERROR_CODE;
+
+  constructor() {
+    super("Could not generate a distinct variant. Try again.");
+  }
+}
 
 type WriterExchangeMessage = {
   id: string;
@@ -77,6 +90,32 @@ function defaultWriterRoute(): TurnRouteResult {
     mechanicalIntentHint: null,
     reasonCodes: ["writer-retry-default-route"]
   };
+}
+
+function uniqueTexts(values: string[]): string[] {
+  const seen = new Set<string>();
+  const output: string[] = [];
+  for (const value of values) {
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    output.push(trimmed);
+  }
+  return output;
+}
+
+function collectPriorVariantTexts(exchange: WriterExchange): string[] {
+  const metadata = parseMetadata(exchange.responseMessage.metadataJson);
+  const variantContents =
+    metadata?.writerVariantGroup?.variants.map((variant) => variant.content) ?? [];
+
+  return uniqueTexts([...variantContents, exchange.responseMessage.content]);
+}
+
+function isDuplicateAgainstExisting(candidate: string, existingContents: string[]): boolean {
+  return existingContents.some((existing) => isNearDuplicate(candidate, existing));
 }
 
 async function findLastWriterExchange(campaignId: string): Promise<WriterExchange | null | { error: string }> {
@@ -239,63 +278,90 @@ async function regenerateExchangeResponse(args: {
 
   const responseRole = args.exchange.responseMessage.role;
   const responseSpeakerId = args.exchange.responseMessage.speakerId;
-
-  const narration = await narrate(
-    narrationRequestSchema.parse({
-      resolvedResult: baseResolvedResult(),
-      sceneContext: {
-        locationId: scene.locationId,
-        activeEnemies: (() => {
-          try {
-            return JSON.parse(scene.activeEnemiesJson) as unknown[];
-          } catch {
-            return [];
-          }
-        })(),
-        companionsPresent: companions.map((companion) => ({
-          id: companion.id,
-          npcTemplateId: companion.npcTemplateId,
-          name: companion.name,
-          personality: companion.personality,
-          class: companion.className,
-          relationshipValue: companion.relationshipValue,
-          hpCurrent: companion.hpCurrent,
-          hpMax: companion.hpMax,
-          isActive: companion.isActive
-        }))
-      },
-      recentHistory: recentTurns
-        .slice()
-        .reverse()
-        .map((turn) => `Turn ${turn.turnNumber}: ${turn.playerInput}\n${turn.narration}`),
-      playerCard: {
-        name: player.name,
-        class: classTemplate.name,
-        personality: player.personality
-      },
-      activeCharacterCard: activeCharacter ?? undefined,
-      companionCards: companions.map((companion) => ({
-        id: companion.npcTemplateId,
+  const baseNarrationRequest = narrationRequestSchema.parse({
+    resolvedResult: baseResolvedResult(),
+    sceneContext: {
+      locationId: scene.locationId,
+      activeEnemies: (() => {
+        try {
+          return JSON.parse(scene.activeEnemiesJson) as unknown[];
+        } catch {
+          return [];
+        }
+      })(),
+      companionsPresent: companions.map((companion) => ({
+        id: companion.id,
+        npcTemplateId: companion.npcTemplateId,
         name: companion.name,
         personality: companion.personality,
-        class: companion.className
-      })),
-      replyMode: responseRole === "char" ? "char-primary" : "narrator-primary",
-      playerUtterance: args.exchange.userMessage.content,
-      resolvedMode: args.exchange.route.resolvedMode,
-      inputMode: args.exchange.inputMode,
-      memoryContext: {
-        essentials: memoryContext.essentials,
-        triggeredLore: memoryContext.triggeredLore,
-        rollingSummary: memoryContext.rollingSummary,
-        canonSlices: memoryContext.canonSlices.map((slice) => ({
-          id: slice.id,
-          title: slice.title,
-          content: slice.content
-        }))
+        class: companion.className,
+        relationshipValue: companion.relationshipValue,
+        hpCurrent: companion.hpCurrent,
+        hpMax: companion.hpMax,
+        isActive: companion.isActive
+      }))
+    },
+    recentHistory: recentTurns
+      .slice()
+      .reverse()
+      .map((turn) => `Turn ${turn.turnNumber}: ${turn.playerInput}\n${turn.narration}`),
+    playerCard: {
+      name: player.name,
+      class: classTemplate.name,
+      personality: player.personality
+    },
+    activeCharacterCard: activeCharacter ?? undefined,
+    companionCards: companions.map((companion) => ({
+      id: companion.npcTemplateId,
+      name: companion.name,
+      personality: companion.personality,
+      class: companion.className
+    })),
+    replyMode: responseRole === "char" ? "char-primary" : "narrator-primary",
+    playerUtterance: args.exchange.userMessage.content,
+    resolvedMode: args.exchange.route.resolvedMode,
+    inputMode: args.exchange.inputMode,
+    memoryContext: {
+      essentials: memoryContext.essentials,
+      triggeredLore: memoryContext.triggeredLore,
+      rollingSummary: memoryContext.rollingSummary,
+      canonSlices: memoryContext.canonSlices.map((slice) => ({
+        id: slice.id,
+        title: slice.title,
+        content: slice.content
+      }))
+    }
+  });
+
+  const existingVariantContents = collectPriorVariantTexts(args.exchange);
+  const rejectedCandidates: string[] = [];
+  let narration: string | null = null;
+
+  for (let attemptIndex = 0; attemptIndex < RETRY_ATTEMPT_TEMPERATURES.length; attemptIndex += 1) {
+    const candidate = await narrate(baseNarrationRequest, {
+      temperatureOverride: RETRY_ATTEMPT_TEMPERATURES[attemptIndex],
+      retryGuidance: {
+        previousVariantSnippets: uniqueTexts([
+          ...existingVariantContents,
+          ...rejectedCandidates
+        ]).map((content) => buildVariantSnippet(content, 28)),
+        attemptNumber: attemptIndex + 1,
+        maxAttempts: RETRY_ATTEMPT_TEMPERATURES.length
       }
-    })
-  );
+    });
+
+    const comparisonPool = uniqueTexts([...existingVariantContents, ...rejectedCandidates]);
+    if (!isDuplicateAgainstExisting(candidate, comparisonPool)) {
+      narration = candidate;
+      break;
+    }
+
+    rejectedCandidates.push(candidate);
+  }
+
+  if (!narration) {
+    throw new DistinctVariantUnavailableError();
+  }
 
   const responseRoleForMetadata =
     responseRole === "char" || responseRole === "narrator" ? responseRole : undefined;
@@ -417,6 +483,12 @@ export const writerRoute: FastifyPluginAsync = async (app) => {
 
       return reply.status(200).send(regenerated);
     } catch (error) {
+      if (error instanceof DistinctVariantUnavailableError) {
+        return reply.status(409).send({
+          code: error.code,
+          error: error.message
+        });
+      }
       request.log.error(error);
       return reply.status(500).send({ error: "Failed to retry last response." });
     }
@@ -453,14 +525,6 @@ export const writerRoute: FastifyPluginAsync = async (app) => {
         }
       };
 
-      await db
-        .update(chatMessages)
-        .set({
-          content: editedContent,
-          metadataJson: stringifyMetadata(nextUserMetadata)
-        })
-        .where(eq(chatMessages.id, exchange.userMessage.id));
-
       const regenerated = await regenerateExchangeResponse({
         campaignId,
         exchange: {
@@ -474,12 +538,26 @@ export const writerRoute: FastifyPluginAsync = async (app) => {
         generationKind: "edit"
       });
 
+      await db
+        .update(chatMessages)
+        .set({
+          content: editedContent,
+          metadataJson: stringifyMetadata(nextUserMetadata)
+        })
+        .where(eq(chatMessages.id, exchange.userMessage.id));
+
       return reply.status(200).send({
         ...regenerated,
         editedUserMessageId: exchange.userMessage.id,
         editedContent
       });
     } catch (error) {
+      if (error instanceof DistinctVariantUnavailableError) {
+        return reply.status(409).send({
+          code: error.code,
+          error: error.message
+        });
+      }
       request.log.error(error);
       return reply.status(500).send({ error: "Failed to edit and regenerate last response." });
     }

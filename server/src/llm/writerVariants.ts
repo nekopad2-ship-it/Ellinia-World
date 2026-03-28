@@ -16,6 +16,61 @@ const assistantRoles: AssistantChatMessageRole[] = [
   "system"
 ];
 
+export function normalizeText(content: string): string {
+  return content
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function buildVariantSnippet(content: string, maxWords = 24): string {
+  const words = content.trim().split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return words.join(" ");
+  return `${words.slice(0, maxWords).join(" ")}...`;
+}
+
+function tokenSet(content: string): Set<string> {
+  const normalized = normalizeText(content);
+  if (!normalized) return new Set();
+  return new Set(normalized.split(" ").filter((token) => token.length > 1));
+}
+
+function intersectionSize(a: Set<string>, b: Set<string>): number {
+  let count = 0;
+  for (const token of a) {
+    if (b.has(token)) count += 1;
+  }
+  return count;
+}
+
+export function isNearDuplicate(candidate: string, existing: string): boolean {
+  const normalizedCandidate = normalizeText(candidate);
+  const normalizedExisting = normalizeText(existing);
+  if (!normalizedCandidate || !normalizedExisting) return false;
+  if (normalizedCandidate === normalizedExisting) return true;
+
+  const longer = normalizedCandidate.length >= normalizedExisting.length
+    ? normalizedCandidate
+    : normalizedExisting;
+  const shorter = longer === normalizedCandidate ? normalizedExisting : normalizedCandidate;
+  const containmentRatio = shorter.length / longer.length;
+  if (containmentRatio >= 0.85 && longer.includes(shorter)) {
+    return true;
+  }
+
+  const candidateTokens = tokenSet(candidate);
+  const existingTokens = tokenSet(existing);
+  if (candidateTokens.size === 0 || existingTokens.size === 0) return false;
+
+  const overlap = intersectionSize(candidateTokens, existingTokens);
+  const overlapByShorter = overlap / Math.min(candidateTokens.size, existingTokens.size);
+  const jaccard =
+    overlap / (candidateTokens.size + existingTokens.size - overlap);
+
+  return overlapByShorter >= 0.9 || (overlapByShorter >= 0.75 && jaccard >= 0.55);
+}
+
 function ensureMetadata(metadata: ChatMessageMetadata | null): ChatMessageMetadata {
   return metadata ?? { source: "writer-control" };
 }

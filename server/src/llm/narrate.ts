@@ -3,6 +3,17 @@ import { narrationRequestSchema, type NarrationRequest } from "@ellinia/shared";
 const DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
 const DEEPSEEK_MODEL = "deepseek-chat";
 
+export type NarrationRetryGuidance = {
+  previousVariantSnippets: string[];
+  attemptNumber: number;
+  maxAttempts: number;
+};
+
+export type NarrationGenerationOptions = {
+  temperatureOverride?: number;
+  retryGuidance?: NarrationRetryGuidance;
+};
+
 function formatMemoryBlock(request: NarrationRequest): string {
   if (!request.memoryContext) return "Memory layers: none";
   const canonLines =
@@ -17,7 +28,25 @@ Memory rolling summary: ${JSON.stringify(request.memoryContext.rollingSummary)}
 Memory canon slices:\n${canonLines}`;
 }
 
-function buildNarratorPrompt(request: NarrationRequest): string {
+function formatRetryGuidanceBlock(options?: NarrationGenerationOptions): string {
+  const guidance = options?.retryGuidance;
+  if (!guidance) return "";
+
+  const snippets =
+    guidance.previousVariantSnippets.length > 0
+      ? guidance.previousVariantSnippets.map((snippet) => `- ${snippet}`).join("\n")
+      : "- none";
+
+  return `
+[REGENERATE DISTINCTNESS]
+This is regenerate attempt ${guidance.attemptNumber}/${guidance.maxAttempts}.
+Produce a materially different reply from previous variants.
+You must shift at least two of: opening line, tone, emphasis, action beat, tactical framing.
+Avoid repeating sentence fragments or sentence structure from the prior variants below:
+${snippets}`;
+}
+
+function buildNarratorPrompt(request: NarrationRequest, options?: NarrationGenerationOptions): string {
   const hasCraftChange = request.resolvedResult.changes.some((change) => change.type === "craft");
   const activeCharacterBlock = request.activeCharacterCard
     ? `Active character: ${JSON.stringify(request.activeCharacterCard)}`
@@ -44,6 +73,7 @@ Recent history: ${JSON.stringify(request.recentHistory)}
 Input mode: ${request.inputMode ?? "unknown"}
 Resolved mode: ${request.resolvedMode ?? "mechanical"}
 ${formatMemoryBlock(request)}
+${formatRetryGuidanceBlock(options)}
 
 [RESOLVED RESULT]
 ${JSON.stringify(request.resolvedResult)}
@@ -62,7 +92,7 @@ as an in-world turning point, never as a UI notification.
 ${hasCraftChange ? "If this turn is crafting, emphasize the station's sensory atmosphere and the satisfaction of making the item." : ""}`;
 }
 
-function buildCharPrompt(request: NarrationRequest): string {
+function buildCharPrompt(request: NarrationRequest, options?: NarrationGenerationOptions): string {
   const hasCraftChange = request.resolvedResult.changes.some((change) => change.type === "craft");
   const activeCharacter = request.activeCharacterCard;
   if (!activeCharacter) {
@@ -104,6 +134,7 @@ Latest player utterance: ${JSON.stringify(request.playerUtterance ?? "")}
 
 [MEMORY CONTEXT]
 ${formatMemoryBlock(request)}
+${formatRetryGuidanceBlock(options)}
 
 [COMPANIONS PRESENT]
 ${JSON.stringify(request.companionCards)}
@@ -121,15 +152,18 @@ ${JSON.stringify(request.resolvedResult)}
 ${hasCraftChange ? "- If this turn is crafting, reference forge/alchemy sensations from your own perspective." : ""}`;
 }
 
-function buildPrompt(request: NarrationRequest): string {
+function buildPrompt(request: NarrationRequest, options?: NarrationGenerationOptions): string {
   const replyMode = request.replyMode ?? "narrator-primary";
   if (replyMode === "char-primary" && request.activeCharacterCard) {
-    return buildCharPrompt(request);
+    return buildCharPrompt(request, options);
   }
-  return buildNarratorPrompt(request);
+  return buildNarratorPrompt(request, options);
 }
 
-export async function narrate(input: NarrationRequest): Promise<string> {
+export async function narrate(
+  input: NarrationRequest,
+  options?: NarrationGenerationOptions
+): Promise<string> {
   const request = narrationRequestSchema.parse(input);
   const apiKey = process.env.DEEPSEEK_API_KEY;
 
@@ -145,9 +179,9 @@ export async function narrate(input: NarrationRequest): Promise<string> {
     },
     body: JSON.stringify({
       model: DEEPSEEK_MODEL,
-      messages: [{ role: "user", content: buildPrompt(request) }],
+      messages: [{ role: "user", content: buildPrompt(request, options) }],
       max_tokens: 350,
-      temperature: 1.2,
+      temperature: options?.temperatureOverride ?? 1.2,
       top_p: 1.0
     })
   });
