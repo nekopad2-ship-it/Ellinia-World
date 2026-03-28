@@ -6,6 +6,41 @@ export const healthResponseSchema = z.object({
 
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
 
+export const turnInputModeSchema = z.enum(["say", "act", "free-story"]);
+export type TurnInputMode = z.infer<typeof turnInputModeSchema>;
+
+export const turnResolvedModeSchema = z.enum(["conversation", "mechanical", "hybrid"]);
+export type TurnResolvedMode = z.infer<typeof turnResolvedModeSchema>;
+
+export const turnRouteConfidenceSchema = z.enum(["high", "medium", "low"]);
+export type TurnRouteConfidence = z.infer<typeof turnRouteConfidenceSchema>;
+
+export const turnRouteResultSchema = z.object({
+  resolvedMode: turnResolvedModeSchema,
+  confidence: turnRouteConfidenceSchema,
+  addresseeHint: z.string().nullable().optional(),
+  mechanicalIntentHint: z
+    .enum([
+      "attack",
+      "run",
+      "hide",
+      "use-item",
+      "use-skill",
+      "equip",
+      "craft",
+      "talk",
+      "inspect",
+      "give",
+      "rest",
+      "travel",
+      "call-for-help"
+    ])
+    .nullable()
+    .optional(),
+  reasonCodes: z.array(z.string()).default([])
+});
+export type TurnRouteResult = z.infer<typeof turnRouteResultSchema>;
+
 export const playerIntentSchema = z.object({
   source: z.enum(["button", "command-word", "freeform-ai"]),
   actionType: z.enum([
@@ -25,7 +60,8 @@ export const playerIntentSchema = z.object({
   ]),
   targetId: z.string().nullable(),
   itemId: z.string().nullable(),
-  rawText: z.string().nullable().optional()
+  rawText: z.string().nullable().optional(),
+  inputMode: turnInputModeSchema.optional()
 });
 
 export type PlayerIntent = z.infer<typeof playerIntentSchema>;
@@ -95,6 +131,131 @@ export const campaignIdParamSchema = z.object({
 
 export type CampaignIdParam = z.infer<typeof campaignIdParamSchema>;
 
+export const characterCardSourceTypeSchema = z.enum(["seeded", "user-created"]);
+export type CharacterCardSourceType = z.infer<typeof characterCardSourceTypeSchema>;
+
+export const characterCardSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  personality: z.string().min(1),
+  description: z.string().min(1),
+  scenario: z.string().min(1),
+  backstory: z.string().min(1),
+  classId: z.string().min(1),
+  portraitPath: z.string().nullable(),
+  sourceType: characterCardSourceTypeSchema,
+  createdAt: z.string().min(1),
+  updatedAt: z.string().min(1)
+});
+export type CharacterCard = z.infer<typeof characterCardSchema>;
+
+export const activeCharacterSelectionSchema = z.object({
+  campaignId: z.string().min(1),
+  characterCardId: z.string().min(1),
+  createdAt: z.string().min(1),
+  updatedAt: z.string().min(1)
+});
+export type ActiveCharacterSelection = z.infer<typeof activeCharacterSelectionSchema>;
+
+export const chatMessageRoleSchema = z.enum([
+  "user",
+  "char",
+  "narrator",
+  "great-sage",
+  "system"
+]);
+export type ChatMessageRole = z.infer<typeof chatMessageRoleSchema>;
+
+export const assistantChatMessageRoleSchema = z.enum([
+  "char",
+  "narrator",
+  "great-sage",
+  "system"
+]);
+export type AssistantChatMessageRole = z.infer<typeof assistantChatMessageRoleSchema>;
+
+export const writerVariantSchema = z.object({
+  id: z.string().min(1),
+  role: assistantChatMessageRoleSchema,
+  speakerId: z.string().nullable(),
+  content: z.string().min(1),
+  createdAt: z.string().min(1),
+  source: z.enum(["original", "retry", "edit"])
+});
+export type WriterVariant = z.infer<typeof writerVariantSchema>;
+
+export const writerVariantGroupSchema = z.object({
+  parentUserMessageId: z.string().min(1),
+  selectedVariantId: z.string().min(1),
+  variants: z.array(writerVariantSchema).min(1),
+  archivedVariants: z.array(writerVariantSchema).optional(),
+  finalizedAt: z.string().nullable().optional()
+});
+export type WriterVariantGroup = z.infer<typeof writerVariantGroupSchema>;
+
+export const chatMessageMetadataSchema = z
+  .object({
+    source: z.enum([
+      "turn",
+      "companion-talk",
+      "writer-control",
+      "great-sage",
+      "thread-sight",
+      "system"
+    ]),
+    actionType: z.string().nullable().optional(),
+    inputMode: turnInputModeSchema.nullable().optional(),
+    route: turnRouteResultSchema.optional(),
+    responseRole: chatMessageRoleSchema.optional(),
+    responseSpeakerId: z.string().nullable().optional(),
+    writerControl: z
+      .object({
+        kind: z.enum(["retry", "edit", "branch", "select-variant"]),
+        originMessageId: z.string().nullable().optional(),
+        status: z.enum(["applied", "deferred"]).optional()
+      })
+      .optional(),
+    writerVariantGroup: writerVariantGroupSchema.optional(),
+    memoryTrace: z
+      .object({
+        essentialsCount: z.number().int().nonnegative(),
+        triggeredLoreIds: z.array(z.string()),
+        canonSliceIds: z.array(z.string()),
+        rollingSummaryTurn: z.number().int().nullable()
+      })
+      .optional()
+  })
+  .passthrough();
+export type ChatMessageMetadata = z.infer<typeof chatMessageMetadataSchema>;
+
+export const chatMessageSchema = z.object({
+  id: z.string().min(1),
+  campaignId: z.string().min(1),
+  turnNumber: z.number().int().nullable(),
+  role: chatMessageRoleSchema,
+  speakerId: z.string().nullable(),
+  content: z.string().min(1),
+  metadataJson: z.string().nullable(),
+  createdAt: z.string().min(1)
+});
+export type ChatMessage = z.infer<typeof chatMessageSchema>;
+
+export const createCharacterCardBodySchema = z.object({
+  name: z.string().min(1),
+  personality: z.string().min(1),
+  description: z.string().min(1),
+  scenario: z.string().min(1),
+  backstory: z.string().min(1),
+  classId: z.string().min(1),
+  portraitPath: z.string().nullable().optional()
+});
+export type CreateCharacterCardBody = z.infer<typeof createCharacterCardBodySchema>;
+
+export const setActiveCharacterBodySchema = z.object({
+  characterCardId: z.string().min(1).nullable()
+});
+export type SetActiveCharacterBody = z.infer<typeof setActiveCharacterBodySchema>;
+
 export const narrationSceneContextSchema = z.object({
   locationId: z.string(),
   activeEnemies: z.array(z.unknown()),
@@ -123,12 +284,41 @@ export const companionCardSchema = z.object({
   class: z.string()
 });
 
+export const activeCharacterCardSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  personality: z.string(),
+  description: z.string(),
+  scenario: z.string(),
+  backstory: z.string(),
+  classId: z.string()
+});
+
 export const narrationRequestSchema = z.object({
   resolvedResult: resolvedResultSchema,
   sceneContext: narrationSceneContextSchema,
   recentHistory: z.array(z.string()),
   playerCard: narrationPlayerCardSchema,
-  companionCards: z.array(companionCardSchema)
+  companionCards: z.array(companionCardSchema),
+  activeCharacterCard: activeCharacterCardSchema.optional(),
+  replyMode: z.enum(["narrator-primary", "char-primary"]).optional(),
+  playerUtterance: z.string().optional(),
+  resolvedMode: turnResolvedModeSchema.optional(),
+  inputMode: turnInputModeSchema.optional(),
+  memoryContext: z
+    .object({
+      essentials: z.array(z.string()),
+      triggeredLore: z.array(z.string()),
+      rollingSummary: z.string().nullable(),
+      canonSlices: z.array(
+        z.object({
+          id: z.string(),
+          title: z.string(),
+          content: z.string()
+        })
+      )
+    })
+    .optional()
 });
 
 export type NarrationRequest = z.infer<typeof narrationRequestSchema>;

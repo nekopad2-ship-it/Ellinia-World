@@ -1,7 +1,13 @@
 import { KeyboardEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { PlayerIntent } from "@ellinia/shared";
-import { getCampaignState, postTurn, startEncounter } from "./api";
+import {
+  getCampaignState,
+  invokeGreatSage,
+  invokeThreadSight,
+  postTurn,
+  startEncounter
+} from "./api";
 import { useGameStore } from "./gameStore";
 
 const quickActions: Array<{ label: string; actionType: PlayerIntent["actionType"] }> = [
@@ -37,6 +43,8 @@ export function InputArea() {
   const setTurnProcessing = useGameStore((state) => state.setTurnProcessing);
   const inputText = useGameStore((state) => state.inputText);
   const setInputText = useGameStore((state) => state.setInputText);
+  const inputMode = useGameStore((state) => state.inputMode);
+  const setInputMode = useGameStore((state) => state.setInputMode);
   const clearInput = useGameStore((state) => state.clearInput);
   const scene = campaignState?.sceneState;
 
@@ -80,7 +88,11 @@ export function InputArea() {
         addStoryEntry(
           intent.rawText ?? `Action: ${intent.actionType}`,
           data.narration,
-          "resolvedResult" in data ? data.resolvedResult : null
+          "resolvedResult" in data ? data.resolvedResult : null,
+          {
+            role: "replyRole" in data ? data.replyRole ?? "narrator" : "narrator",
+            speakerId: "replySpeakerId" in data ? data.replySpeakerId ?? null : null
+          }
         );
       }
       clearInput();
@@ -119,6 +131,57 @@ export function InputArea() {
     }
   });
 
+  const greatSageMutation = useMutation({
+    mutationFn: async () => {
+      if (!campaignId) throw new Error("No campaign loaded.");
+      return invokeGreatSage(campaignId, inputText.trim() || undefined);
+    },
+    onMutate: async () => {
+      setTurnProcessing(true);
+    },
+    onSuccess: async () => {
+      if (!campaignId) return;
+      const refreshedState = await queryClient.fetchQuery({
+        queryKey: ["campaign", campaignId],
+        queryFn: () => getCampaignState(campaignId)
+      });
+      updateCampaignState(refreshedState);
+    },
+    onSettled: () => {
+      setTurnProcessing(false);
+    }
+  });
+
+  const threadSightMutation = useMutation({
+    mutationFn: async () => {
+      if (!campaignId) throw new Error("No campaign loaded.");
+      if (firstEnemy) {
+        return invokeThreadSight(campaignId, {
+          targetType: "enemy",
+          targetId: firstEnemy.instanceId
+        });
+      }
+      return invokeThreadSight(campaignId, {
+        targetType: "location",
+        targetId: scene?.locationId
+      });
+    },
+    onMutate: async () => {
+      setTurnProcessing(true);
+    },
+    onSuccess: async () => {
+      if (!campaignId) return;
+      const refreshedState = await queryClient.fetchQuery({
+        queryKey: ["campaign", campaignId],
+        queryFn: () => getCampaignState(campaignId)
+      });
+      updateCampaignState(refreshedState);
+    },
+    onSettled: () => {
+      setTurnProcessing(false);
+    }
+  });
+
   const submitIntent = (intent: PlayerIntent) => {
     if (controlsDisabled || isTurnProcessing) return;
     turnMutation.mutate(intent);
@@ -134,7 +197,8 @@ export function InputArea() {
       actionType: "inspect",
       targetId: null,
       itemId: null,
-      rawText: inputText.trim()
+      rawText: inputText.trim(),
+      inputMode
     });
   };
 
@@ -147,7 +211,8 @@ export function InputArea() {
         actionType: "attack",
         targetId: firstEnemy.instanceId,
         itemId: null,
-        rawText: `Attack ${firstEnemy.name}`
+        rawText: `Attack ${firstEnemy.name}`,
+        inputMode: "act"
       });
       return;
     }
@@ -157,7 +222,8 @@ export function InputArea() {
       actionType,
       targetId: null,
       itemId: null,
-      rawText: label
+      rawText: label,
+      inputMode: "act"
     });
   };
 
@@ -168,7 +234,8 @@ export function InputArea() {
       actionType: "travel",
       targetId: locationId,
       itemId: null,
-      rawText: `Travel to ${locationId}`
+      rawText: `Travel to ${locationId}`,
+      inputMode: "act"
     });
   };
 
@@ -232,6 +299,29 @@ export function InputArea() {
       ) : null}
 
       <p className="ell-kicker p-2">Freeform Command</p>
+      <div className="mb-2 flex flex-wrap gap-2 border-t border-[#2A3140] pt-2">
+        {(
+          [
+            { label: "Say", value: "say" },
+            { label: "Act", value: "act" },
+            { label: "Free-Story", value: "free-story" }
+          ] as const
+        ).map((mode) => (
+          <button
+            key={mode.value}
+            type="button"
+            onClick={() => setInputMode(mode.value)}
+            disabled={controlsDisabled || isTurnProcessing}
+            className={`rounded-md border px-3 py-1 text-xs font-semibold uppercase tracking-[0.12em] ${
+              inputMode === mode.value
+                ? "border-[#5A4A2A] bg-[#2B2112] text-[#E3C98B]"
+                : "border-[#2A3140] bg-[#141820] text-[#C8C0B2]"
+            } disabled:opacity-60`}
+          >
+            {mode.label}
+          </button>
+        ))}
+      </div>
       <div className="flex gap-2 border-t border-[#2A3140] pt-3">
         <input
           value={inputText}
@@ -252,7 +342,8 @@ export function InputArea() {
               actionType: "inspect",
               targetId: null,
               itemId: null,
-              rawText: inputText.trim()
+              rawText: inputText.trim(),
+              inputMode
             })
           }
           className="ell-btn-primary px-4 py-2 text-sm font-semibold disabled:opacity-60"
@@ -260,11 +351,35 @@ export function InputArea() {
           {isTurnProcessing ? "Submitting..." : "Submit"}
         </button>
       </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={controlsDisabled || isTurnProcessing}
+          onClick={() => greatSageMutation.mutate()}
+          className="rounded-md border border-[#405437] bg-[#111B14] px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.12em] text-[#A2C98A] disabled:opacity-60"
+        >
+          Great Sage
+        </button>
+        <button
+          type="button"
+          disabled={controlsDisabled || isTurnProcessing}
+          onClick={() => threadSightMutation.mutate()}
+          className="rounded-md border border-[#2A3140] bg-[#101722] px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.12em] text-[#9FC3DA] disabled:opacity-60"
+        >
+          Thread Sight
+        </button>
+      </div>
       {turnMutation.error ? (
         <p className="mt-2 text-sm text-[#E2A8AD]">{turnMutation.error.message}</p>
       ) : null}
       {encounterMutation.error ? (
         <p className="mt-2 text-sm text-[#E2A8AD]">{encounterMutation.error.message}</p>
+      ) : null}
+      {greatSageMutation.error ? (
+        <p className="mt-2 text-sm text-[#E2A8AD]">{greatSageMutation.error.message}</p>
+      ) : null}
+      {threadSightMutation.error ? (
+        <p className="mt-2 text-sm text-[#E2A8AD]">{threadSightMutation.error.message}</p>
       ) : null}
       </div>
     </section>

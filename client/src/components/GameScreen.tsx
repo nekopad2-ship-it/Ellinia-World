@@ -11,6 +11,7 @@ export default function GameScreen() {
   const [isQuestBoardOpen, setQuestBoardOpen] = useState(false);
   const [personaEditorOpen, setPersonaEditorOpen] = useState(false);
   const campaignId = useGameStore((state) => state.campaignId);
+  const leaveGameToCampaignSelect = useGameStore((state) => state.leaveGameToCampaignSelect);
   const playerState = useGameStore((state) => state.campaignState?.playerState ?? null);
   const locationId = useGameStore((state) => state.campaignState?.sceneState?.locationId ?? null);
   const campaignName = useGameStore((state) => state.campaignState?.campaign.name ?? "Campaign");
@@ -66,6 +67,13 @@ export default function GameScreen() {
         <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, overflow: "hidden" }}>
           <div style={{ flexShrink: 0 }}>
             <header className="ell-panel-accent mx-auto mt-4 w-full max-w-[1600px] px-6 py-5">
+              <button
+                type="button"
+                onClick={leaveGameToCampaignSelect}
+                className="mb-3 rounded border border-[#2A3140] bg-[#141820] px-3 py-1 text-xs font-semibold uppercase tracking-[0.12em] text-[#C8C0B2] transition hover:border-[#5A4A2A] hover:text-[#F2EEE6]"
+              >
+                Back to Campaigns
+              </button>
               <h1 className="ell-title text-xl text-[#F2EEE6] md:text-2xl">Ellinia</h1>
               <p className="ell-title mt-1 text-sm text-[#F2EEE6]">{campaignName}</p>
               {canVisitQuestBoard ? (

@@ -1,577 +1,119 @@
 # INSTRUCTIONS.md
 
 ## Project name
-Ellinia
+Ellinia World
 
-## What this project is
-Ellinia is a **local-first, LAN-accessible, browser-based narrative RPG** built around a fixed world, a persistent campaign database, a story model, and a structured game HUD.
+## Current milestone
+**Chat-first pivot**.
 
-The backend runs on the user's laptop/desktop and stores a local SQLite database. The desktop browser and phone browser can access the app over the local network. In V1, the phone is only a client.
+The next implementation phase is not about adding more random lore or more generic RPG widgets.
+The next implementation phase is about turning the current app from:
 
-It is inspired by:
-- RP chat systems like SillyTavern / Character.AI character cards
-- AI-assisted text adventures
-- D&D-style stats and d20 resolution
-- isekai RPG framing similar to Ellinia / Vantiel-style persistent-world play
+- backend RPG with a narrative turn log
 
-It is **not** intended to be:
-- a generic AI roleplay shell
-- a system where the LLM invents the game at runtime
-- a public SaaS platform in V1
-- a full CRPG with deep tactical party management
+into:
 
-## Core product statement
-Ellinia should feel like:
+- a SillyTavern-style **`{{user}}` ↔ `{{char}}` roleplay chat** with a backend-owned RPG engine underneath.
 
-> a private Summoned One HUD layered over a persistent AI-narrated RPG campaign with editable character cards and backend-owned mechanics
+This means the center of the product is now:
+- persistent persona
+- persistent active character card
+- chat transcript
+- backend-resolved mechanics
+- authored canon injection
+- optional narrator / Great Sage support
 
-The user is not just chatting. The user is playing inside a campaign state.
+The player should feel like they are inside a **chat-driven RP session** with systemic consequences, not reading a combat log with prose attached.
 
 ---
 
-## Product stance
+## Product truth for this milestone
+Ellinia World should feel like:
 
-### Constraint over flexibility
-Ellinia is not trying to be as flexible as generic AI story products.
-That is intentional.
+> a private Summoned One HUD layered over a persistent character-chat RPG with backend-owned mechanics and authored canon
 
-The tradeoff:
-- less universal
-- more curated
-- more systemic
-- more consistent
-- more game-like
+The user is playing a campaign, but the **primary interface experience** should now be the conversation between:
+- `{{user}}` = player persona
+- `{{char}}` = active roleplay character card
 
-The world, classes, items, monsters, recipes, and mechanics are authored and structured.
-Freeform creativity exists, but inside a stronger rules frame.
-
-### Authored mechanics are a feature, not a compromise
-For V1:
-- skills are authored
-- recipes are authored
-- combat formulas are authored
-- statuses are authored
-- monster abilities are authored
-
-The LLM helps the game feel alive.
-It does not invent new hard mechanics.
+The RPG engine remains underneath as the source of truth.
 
 ---
 
-## Locked decisions for V1
+## Non-negotiable rules
 
-These are not open for reinterpretation.
+1. **Backend state is authoritative.**
+   - HP, AC, cooldowns, inventory, quest progression, companion state, relationship state, discoveries, and legality are backend-owned.
+   - The LLM describes. The backend decides.
 
-### Runtime and scope
-- Runtime shape: **localhost webapp with LAN browser access**
-- Scope: **single-player only**
-- Storage: **local SQLite database**
-- Deployment target: **local use, not public deployment**
-- Phone access: **browser client over local network; backend remains on laptop/desktop**
+2. **The LLM is not the mechanics layer.**
+   - No runtime invention of new mechanical systems.
+   - No model-authored skill creation.
+   - No model-authored recipe creation.
+   - No model-side mutation of state without backend validation.
 
-### Stack
-- Frontend: **React + TypeScript + Vite**
-- Backend: **Node + TypeScript + Fastify**
-- Database: **SQLite**
-- ORM: **Drizzle**
-- Validation: **Zod**
-- Client state: **Zustand**
-- Query/data fetching: **TanStack Query**
-- Styling: **Tailwind CSS**
+3. **Do not hardcode Ken or Hoshi as product truths.**
+   - The lorebook may use example names.
+   - The app must support user-created persona and character cards.
+   - Seeded characters are examples for a vertical slice, not universal truths.
 
-### Model integration
-- Model provider: **DeepSeek official API only**
-- Exact API model for narration: **`deepseek-chat`**
-- Exact API model for extraction: **`deepseek-chat`**
-- Prompt paths: **separate narration prompt and extraction prompt**
-- Prompt assembly: **centralized on the backend**
-- Do not assume a multi-provider UI in V1
+4. **Do not bulk-import the entire lorebook into runtime tables.**
+   - Use a curated manual vertical slice.
+   - Build a backend canon-selection layer that injects only relevant authored context.
 
-### Mechanics
-- Skills, recipes, items with mechanical effects, statuses, monster abilities, and progression rules are **authored only**
-- Skill unlocks: backend unlocks authored `skill_templates`; the LLM narrates the unlock
-- Recipe discovery: backend reveals authored `recipe_templates`; the LLM narrates the discovery
-- Structured actions: **hard player intent, not loose suggestions**
-- Combat: **backend-resolved with formulas + seeded RNG; the LLM narrates the result**
-- Combat flow: **round-based**
-- Initiative: **fixed once per combat**
-- Crits: **natural 20 = x2 damage**
-- Death: **immediate; no downed/KO state in V1**
-- Status effects: **binary effects lasting authored round counts; no saving throws in V1**
+5. **Do not rewrite the whole app at once.**
+   - Preserve the current working build.
+   - Implement the chat pivot in small safe slices.
+   - Favor additive, non-breaking changes first.
 
-### D&D-lite rules contract
-- Core stats: **Strength, Dexterity, Constitution, Intelligence, Wisdom, Charisma**
-- Skills: **all 18 standard D&D skills**
-- Roll types: **attack rolls** and **ability checks** only
-- Attack formula: **d20 + stat mod + proficiency bonus + class bonus** vs AC
-- Ability check formula: **d20 + relevant stat mod + proficiency/backstory/class bonuses** vs DC
-- Damage formula: **weapon/skill base damage + relevant stat modifier**
-- No separate damage dice roll in V1
-
-### Attack stat mapping
-- Fighter / Paladin melee: **STR**
-- Rogue / Ranger finesse/ranged: **DEX**
-- Wizard / Alchemist offensive abilities: **INT**
-- Cleric: **WIS**
-
-### AC baselines by class (locked)
-
-| Class | Base AC |
-|---|---|
-| Fighter | 16 |
-| Paladin | 16 |
-| Cleric | 14 |
-| Rogue | 13 |
-| Ranger | 13 |
-| Wizard | 11 |
-| Alchemist | 11 |
-| Merchant | 10 |
-| Blacksmith | 10 |
-| Cook / Gatherer / Tailor / Farmer | 10 |
-
-AC is further modified by equipped gear and active buffs / potion effects.
-
-### Proficiency bonus by level (locked)
-
-| Levels | Bonus |
-|---|---|
-| 1–4 | +2 |
-| 5–8 | +3 |
-| 9–12 | +4 |
-| 13–16 | +5 |
-| 17–20 | +6 |
-
-### Class attack bonus (locked)
-
-| Class | Attack Bonus |
-|---|---|
-| Fighter / Paladin | +3 |
-| Rogue / Ranger | +2 |
-| Wizard / Alchemist | +2 |
-| Cleric | +1 |
-| Support classes | none (non-combat) |
-
-### Companions
-- Companions are **in scope for V1**
-- They exist as **editable character cards**
-- V1 supports **max 1–2 active companions**
-- V1 does **not** include full party management or deep party AI
-- Companions have class, skills, HP, AC, gear, and death state
-- Companions auto-act in combat
-- The LLM proposes companion intent based on the card; backend validates and resolves mechanics
-
-### Persona / character card editing
-Editable in V1:
-- personality
-- description
-- scenario
-- backstory
-- class
-
-Not directly editable in V1:
-- raw derived stats
-- arbitrary skill lists outside authored class progression
-- arbitrary mechanical flags
-
-### Backstory bonuses
-- **2 skill proficiencies**
-- **+1 to one specific skill chosen during setup**
-- no contextual tags in V1
-
-### Class system
-V1 playable / focus classes:
-- Fighter
-- Rogue
-- Wizard
-- Cleric
-- Merchant
-- Blacksmith
-- Alchemist
-
-World class families may include later:
-- Cleric
-- Fighter
-- Paladin
-- Ranger
-- Rogue
-- Wizard
-- Merchant
-- Blacksmith
-- Cook
-- Gatherer
-- Tailor
-- Alchemist
-- Farmer
-
-Support-class rule:
-- support classes are socially oppressed in-world
-- support classes do **not** fight in normal world play
-- when forced into danger, backend only allows:
-  - run
-  - hide
-  - call for help
-
-### Tracker relationship
-- The new app is inspired by the SillyTavern tracker conceptually
-- V1 does **not** need direct compatibility with old tracker saves
-
-### Canon seeding
-- Use a **curated manual vertical slice first**
-- Do **not** start by auto-importing the entire lorebook into production tables
-- Bulk import and cleanup can exist later as internal tooling, not as the first implementation path
-
-### Initial content slice
-Seed the first playable loop around:
-- **Earth into Fantasy** opening
-- **Henesys Town**
-- **The Adventurer's Guild**
-
-Initial enemies:
-- Orange Mushroom
-- Pig
-- Ribbon Pig
-- Green Slime
-
-Initial quests:
-- Kill 10 Ribbon Pigs
-- Delivery item to NPC
-- Escort merchant to Henesys Outskirts
-
-Initial companions:
-- **Sunggyu** — Rogue, rival, gets in the way of the user
-- **Blacksmith Mentor** — Blacksmith, cheery, bright, friendly mentor to the user
-
-Initial content target ranges:
-- **8–12 monsters**
-- **20–30 materials**
-- **25–40 item/equipment templates**
-- **12–20 recipe templates**
-- **8–12 player-facing skills in the first progression slice**
-- **5–8 consumables**
-- **3–5 locations**
-- **5–10 quests**
-- **3–6 companion / major NPC cards**
-
-This is a **vertical slice**, not a full-world conversion.
+6. **One session = one coherent slice.**
+   - Each Codex session should produce one bounded result.
+   - Do not silently implement later planned sessions.
 
 ---
 
-## Critical design beliefs
-
-1. **State matters more than prose alone.**
-2. **The app must outgrow prompt memory.**
-3. **The backend owns truth.**
-4. **The LLM should be used where language is actually useful.**
-5. **Not everything needs to be fully simulated in V1.**
-6. **Structured UI should carry most common actions.**
-7. **Freeform text remains essential for creativity.**
-8. **Authored mechanics are safer, more testable, and more shippable than runtime-generated mechanics.**
-
----
-
-## User experience vision
-
-### Main play screen
-The main game screen should have three functional areas.
-
-#### 1. Story feed / center pane
-- AI narration
-- player messages
-- visible turn boundaries
-- companion messages/interjections
-- contextual prompts when helpful
-
-#### 2. Input area / lower center
-- freeform command box
-- quick action buttons for common actions
-- turn submit
-
-#### 3. HUD / right pane
-- persona summary
-- HP / AC / conditions
-- level / progression
-- skills
-- equipment
-- inventory
-- quests
-- scene / location / target summary
-- companion cards when present
-
-This pane should feel like a real game interface, not a debug panel.
+## Locked stack
+- Frontend: React + TypeScript + Vite
+- Backend: Node + TypeScript + Fastify
+- Database: SQLite
+- ORM: Drizzle
+- Validation: Zod
+- Client state: Zustand
+- Async/data fetching: TanStack Query
+- Styling: Tailwind CSS
+- Model provider: DeepSeek official API only
+- Narration model: `deepseek-chat`
+- Extraction model: `deepseek-chat`
 
 ---
 
-## Input model
+## Architectural direction for the pivot
 
-Use a hybrid interaction model.
+### Keep
+- backend-resolved combat
+- authored templates
+- seeded RNG
+- current campaign state model
+- current persona editing foundation
+- current companions foundation
 
-### A. Quick actions
-Examples:
-- Attack
-- Guard
-- Run
-- Hide
-- Drink Potion
-- Use Thread Sight
-- Ask Great Sage
-- Rest
-- Travel
-- Call for Help
+### Add
+- first-class **character card** data model
+- first-class **active `{{char}}` selection per campaign**
+- first-class **chat message transcript**
+- backend prompt assembly for chat turns
+- backend canon slicing / relevant lore injection
+- optional message roles such as narrator and Great Sage
 
-### B. Entity-driven actions
-Clicking an item, skill, enemy, companion, or location should open a contextual action menu.
-
-Examples:
-- Bronze Dagger -> Attack / Throw / Equip / Inspect / Use with Thread Sight
-- Healing Potion -> Drink / Inspect / Give
-- Enemy -> Attack / Inspect / Target / Observe
-- Companion -> Talk / Check Status / Give Item / Ask for Help
-- Forge -> Craft / Inspect Materials / Ask Great Sage / Use Thread Sight
-
-### C. Freeform text
-The player can always type custom actions.
-This is the source of creativity and surprise.
-
-### Freeform routing rule (locked)
-
-Apply these checks in order:
-
-1. If the input came from a button click or entity menu → **bypass extraction entirely, handle directly**
-2. If the typed input exactly matches a known command word (attack, run, hide, rest, guard, travel, craft, equip, inspect, give, talk) → **handle directly via backend heuristics**
-3. If the typed input is longer than a single command word or does not match any known command → **send to extraction model**
-
-If the extraction model returns `confidence: "low"`, the backend must ask the player to clarify rather than proceeding.
-
-### Why this hybrid model exists
-Pure freeform input is fragile.
-Pure button-driven input kills the LLM magic.
-
-The hybrid approach gives:
-- less ambiguity
-- easier state validation
-- better UX
-- stronger game feel
-- lower extraction cost
-- preserved player creativity
+### De-emphasize
+- the current “turn log card” feeling
+- narration as a single block only
+- companions as the only available RP characters
 
 ---
 
-## Turn pipeline
-
-A normal turn must follow this exact pipeline.
-
-### Step 1 — Read campaign state
-Read from SQLite: player state, scene state, relevant quests, recent history (last 5 turns), relevant canon entries, companion state if present.
-
-### Step 2 — Capture player intent → `PlayerIntent`
-
-```
-PlayerIntent {
-  source: "button" | "command-word" | "freeform-ai"
-  actionType: "attack" | "run" | "hide" | "use-item" | "equip" | "craft" |
-              "talk" | "inspect" | "give" | "rest" | "travel" | "call-for-help"
-  targetId: string | null
-  itemId: string | null
-  rawText: string | null
-}
-```
-
-### Step 3 — Resolve intent into candidate actions
-- Button / command-word actions go directly to Step 4
-- Freeform actions go through the extraction prompt first, then Step 4
-
-### Step 4 — Backend resolves mechanics → `ResolvedResult`
-
-```
-ResolvedResult {
-  success: boolean
-  rejectionReason: string | null
-  changes: [
-    { type: "hp" | "item" | "quest" | "status" | "xp" | "cooldown", ... }
-  ]
-  rollDetails: {
-    roll: number
-    modifier: number
-    total: number
-    dc: number | null
-    outcome: "hit" | "miss" | "success" | "failure"
-  } | null
-}
-```
-
-### Step 5 — Assemble narration prompt → `NarrationRequest`
-
-```
-NarrationRequest {
-  resolvedResult: ResolvedResult
-  sceneContext: {
-    locationId: string
-    activeEnemies: Enemy[]
-    companionsPresent: CompanionCard[]
-  }
-  recentHistory: string[]
-  playerCard: {
-    name: string
-    class: string
-    personality: string
-  }
-  companionCards: CompanionCard[]
-}
-```
-
-### Step 6 — Generate narration
-Send `NarrationRequest` to DeepSeek narration prompt.
-Receive story prose.
-If `success` is false, the model narrates `rejectionReason` as an in-world moment.
-The model does not mention dice, numbers, or mechanical terms directly.
-
-### Step 7 — Persist updated state
-Write all changes from `ResolvedResult` to SQLite.
-Write turn log entry.
-
----
-
-## Prompt scaffolds (locked)
-
-### Narration prompt
-
-```
-[SYSTEM]
-You are the narrator of Ellinia, a dark fantasy isekai RPG.
-Write in the style of C.S. Pacat — controlled, restrained,
-subtext-heavy. Power dynamics through physical detail.
-Do not invent new mechanics. Narrate only what the backend
-has already resolved.
-
-[CONTEXT]
-Scene: {sceneContext}
-Player: {playerCard}
-Companions present: {companionCards}
-Recent history: {recentHistory}
-
-[RESOLVED RESULT]
-{resolvedResult}
-
-[INSTRUCTION]
-Write 2–4 paragraphs narrating what just happened.
-If success was false, narrate the rejection reason
-as an in-world moment. Do not mention dice, numbers,
-or game mechanics directly.
-```
-
-### Extraction prompt
-
-```
-[SYSTEM]
-You are a game action parser for Ellinia RPG.
-Your job is to read what the player typed and return
-a structured action in JSON only.
-Return nothing except valid JSON. No explanation,
-no preamble, no markdown.
-
-[KNOWN ACTION TYPES]
-attack, run, hide, use-item, equip, craft, talk,
-inspect, give, rest, travel, call-for-help
-
-[PLAYER INPUT]
-{rawText}
-
-[AVAILABLE TARGETS]
-{listOfNearbyEntities}
-
-[AVAILABLE ITEMS]
-{playerInventory}
-
-[EXPECTED OUTPUT FORMAT]
-{
-  "actionType": "attack",
-  "targetId": "ribbon-pig-1",
-  "itemId": "bronze-dagger-1",
-  "confidence": "high" | "medium" | "low"
-}
-If you cannot confidently parse an action, return:
-{
-  "actionType": "unknown",
-  "confidence": "low"
-}
-```
-
----
-
-## Rejection contract (locked)
-
-When the backend rejects a player action:
-
-1. Backend returns `ResolvedResult` with `success: false` and a plain-text `rejectionReason`
-2. The `rejectionReason` is passed into the narration prompt
-3. The narration model presents the rejection as an in-world moment
-4. No cold error messages are shown to the player
-
-Examples of in-world rejections:
-- Skill on cooldown → *"Your body refuses to move, the skill still exhausted from last round"*
-- Support class trying to attack → *"Something holds you back — not courage, but the deep-worn knowledge of what you are"*
-- Item not in inventory → *"Your hand reaches and finds nothing"*
-
----
-
-## Model roles
-
-### Narration model
-Responsible for:
-- story prose
-- NPC dialogue
-- mood and pacing
-- scene presentation
-- flavor text
-- unlock/discovery narration for authored content
-- explaining Great Sage / Thread Sight observations in prose
-- companion dialogue and companion proposed intent based on character cards
-- in-world presentation of backend rejection reasons
-
-### Extraction model
-Responsible for:
-- converting fuzzy prose into candidate structured actions
-- helping classify freeform player intent
-- returning a confidence level with every result
-
-Important:
-- extraction returns candidates, not truth
-- extraction does not resolve mechanics
-- extraction does not decide truth
-- extraction is a fallback tool, not the default path for every turn
-- low-confidence extraction results must prompt the player for clarification
-
-### Backend rules layer
-Responsible for:
-- final validation
-- combat resolution
-- resource changes
-- XP and thresholds
-- cooldowns
-- inventory legality
-- skill unlock checks
-- crafting legality
-- quest progression
-- persistent save state
-- companion state
-- RNG
-- restricting support-class danger actions to run/hide/call for help
-- producing `ResolvedResult` including rejection reasons
-
----
-
-## Architectural principle
-
-The model can describe.
-The backend decides.
-
-If narration and backend disagree, the backend wins.
-
----
-
-## Data modeling stance
-
-Split data into three categories.
+## Data model stance for this phase
+Split data into four categories.
 
 ### 1. Canonical authored data
 Examples:
@@ -582,64 +124,165 @@ Examples:
 - item templates
 - locations
 - quests
-- NPC / companion templates
+- seeded NPC / companion templates
+- authored canon slices
 
 ### 2. Runtime campaign state
 Examples:
-- current HP / AC / statuses
+- HP / AC / statuses
 - inventory instances
-- equipped items
 - quest progress
-- discovered recipes
+- equipped items
 - unlocked skills
 - relationship values
-- current scene / location
+- location / scene
+- encounter state
 - turn history
 
 ### 3. Editable card metadata
 Examples:
-- persona card fields
-- companion personality/description/scenario/backstory/class
-- user-authored RP framing fields
+- persona fields
+- character card fields
+- RP framing fields
 
-Do not mix card metadata with raw derived mechanics.
+### 4. Chat transcript state
+Examples:
+- user messages
+- `{{char}}` replies
+- narrator lines
+- Great Sage lines
+- per-message metadata
 
----
-
-## Explicit anti-goals
-
-Do not build V1 as:
-- a universal GM engine
-- a procedural content factory
-- a full D&D simulator
-- a multiplayer platform
-- a mobile-native offline-hosted app
-- a freeform stat editor for cheating mechanics
+Do not collapse these categories into one generic blob.
 
 ---
 
-## Success criteria for V1
+## Current implementation priority order
+Implement in this exact order unless explicitly changed.
 
-A successful V1 allows the user to:
-- run the backend locally on laptop/desktop
-- open the app from desktop browser or phone browser over LAN
-- create/load a campaign
-- edit persona and companion cards
-- play through a Henesys-centered opening loop
-- complete the first quests
-- interact with Sunggyu and the Blacksmith Mentor
-- fight Orange Mushrooms, Pigs, Ribbon Pigs, and Green Slimes using backend-resolved D&D-lite combat
-- persist state across sessions
-- feel like the RP layer and the game layer are working together instead of fighting each other
+1. **Chat-capable schema and shared types**
+2. **Backend APIs for character cards and transcript loading**
+3. **Turn pipeline persistence for chat messages**
+4. **Frontend chat transcript and active character selection**
+5. **Canon injection layer**
+6. **Great Sage + Thread Sight authored systems**
+
+Do not jump ahead unless the current session explicitly requires it.
 
 ---
 
-## Still-open decisions
+## Chat system target
+A normal campaign should support:
+- one persona (`{{user}}`)
+- one active roleplay character (`{{char}}`)
+- optional narrator output
+- optional Great Sage output
+- persistent transcript across sessions
 
-These are intentionally still open and should not be guessed silently.
-Stop and define these explicitly before any feature that depends on them:
+The center pane should eventually read like a roleplay conversation, not a sequence of system event cards.
 
-- exact item/weapon stat tables for the first slice
-- exact skill lists per class and level
-- exact UI styling / visual art direction
-- long-term packaging strategy for a future mobile app wrapper
+---
+
+## Message roles target
+Support at least these roles:
+- `user`
+- `char`
+- `narrator`
+- `great-sage`
+- `system`
+
+Use explicit typed roles, not inferred UI styling.
+
+---
+
+## Character card policy
+Character cards in this phase should support:
+- name
+- personality
+- description
+- scenario
+- backstory
+- class
+- portrait
+- seeded or user-created source marker
+
+Do not expose raw stat cheating UI.
+Do not let card editing directly mutate derived mechanics.
+
+---
+
+## Prompt assembly direction
+Prompt assembly must stay backend-centralized.
+
+The backend should eventually be able to assemble turn prompts from:
+- persona card
+- active `{{char}}` card
+- current scene context
+- relevant authored canon slices
+- recent transcript window
+- backend-resolved result
+
+The UI must not assemble the real prompt.
+
+---
+
+## Great Sage and Thread Sight policy
+These are **authored systems**, not generic vibes.
+
+### Great Sage
+Should eventually function as:
+- a bounded special voice
+- a distinct message role or visibly distinct output mode
+- a backend-triggered or explicitly-invoked support system
+- a source of observation and strategic interpretation of already-authored truths
+
+### Thread Sight
+Should eventually function as:
+- a structured inspect / reveal / analysis action
+- backend-authorized
+- limited to authored content
+- useful on enemies, items, materials, stations, and scene details
+
+Do not make either one a generic “the AI can say anything” button.
+
+---
+
+## Codex working protocol
+When implementing a session:
+
+1. Inspect the current files that matter.
+2. Keep changes narrowly scoped to the requested session.
+3. Preserve current behavior unless the session explicitly changes it.
+4. Prefer additive migrations and compatibility shims over destructive rewrites.
+5. Return a concise change summary.
+6. List exact files changed.
+7. List any follow-up debt or TODOs, but do not implement them unless asked.
+
+If something is ambiguous:
+- choose the smaller implementation
+- preserve backend authority
+- preserve the current stack
+- do not invent product goals beyond this file
+
+---
+
+## Explicit anti-goals for this milestone
+Do not build this phase as:
+- a pure clone of SillyTavern
+- a generic chat shell
+- a lorebook auto-import pipeline
+- a full world encyclopedia UI
+- a multiplayer chat system
+- a full JRPG party tactics system
+- a model-driven mechanics sandbox
+
+---
+
+## Success criteria for this milestone
+This phase is successful when:
+- a campaign can persist an active `{{char}}`
+- the app can store and load a chat transcript
+- turns can write chat-role messages in addition to engine state
+- the center experience starts feeling like `{{user}}` ↔ `{{char}}` chat
+- the backend remains the source of truth for mechanics
+- later Great Sage / Thread Sight work becomes easy to plug in

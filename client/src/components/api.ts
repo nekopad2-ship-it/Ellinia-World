@@ -1,4 +1,4 @@
-import type { PlayerIntent, ResolvedResult } from "@ellinia/shared";
+import type { PlayerIntent, ResolvedResult, TurnInputMode, TurnRouteResult } from "@ellinia/shared";
 import { API_BASE_URL } from "../config";
 
 export type CampaignListItem = {
@@ -134,6 +134,35 @@ export type CampaignState = {
     narration: string;
     resolvedResultJson?: string;
   }>;
+  activeCharacter?: {
+    campaignId: string;
+    characterCardId: string;
+    createdAt: string;
+    updatedAt: string;
+    characterCard: {
+      id: string;
+      name: string;
+      personality: string;
+      description: string;
+      scenario: string;
+      backstory: string;
+      classId: string;
+      portraitPath: string | null;
+      sourceType: "seeded" | "user-created";
+      createdAt: string;
+      updatedAt: string;
+    };
+  } | null;
+  chatMessages?: Array<{
+    id: string;
+    campaignId: string;
+    turnNumber: number | null;
+    role: "user" | "char" | "narrator" | "great-sage" | "system";
+    speakerId: string | null;
+    content: string;
+    metadataJson: string | null;
+    createdAt: string;
+  }>;
 };
 
 export type CreateCampaignBody = {
@@ -150,6 +179,10 @@ type TurnResponse =
   | {
       resolvedResult: ResolvedResult;
       narration: string;
+      replyRole?: "narrator" | "char";
+      replySpeakerId?: string | null;
+      routeResult?: TurnRouteResult;
+      inputMode?: TurnInputMode;
       success?: boolean;
       rejectionReason?: string | null;
     }
@@ -157,6 +190,10 @@ type TurnResponse =
       success: false;
       rejectionReason: "death";
       narration: string;
+      replyRole?: "narrator" | "char";
+      replySpeakerId?: string | null;
+      routeResult?: TurnRouteResult;
+      inputMode?: TurnInputMode;
     };
 
 type EncounterResponse = {
@@ -187,6 +224,20 @@ export type CampaignQuest = {
   createdAt: string;
   updatedAt: string;
   template: QuestTemplate;
+};
+
+export type CharacterCardRecord = {
+  id: string;
+  name: string;
+  personality: string;
+  description: string;
+  scenario: string;
+  backstory: string;
+  classId: string;
+  portraitPath: string | null;
+  sourceType: "seeded" | "user-created";
+  createdAt: string;
+  updatedAt: string;
 };
 
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -258,6 +309,84 @@ export async function getCraftingRecipes(campaignId: string): Promise<RecipeTemp
 
 export function getCampaignState(campaignId: string) {
   return fetchJson<CampaignState>(`/campaigns/${campaignId}`);
+}
+
+export function getCharacterCards() {
+  return fetchJson<CharacterCardRecord[]>("/character-cards");
+}
+
+export function createCharacterCard(body: {
+  name: string;
+  personality: string;
+  description: string;
+  scenario: string;
+  backstory: string;
+  classId: string;
+  portraitPath?: string | null;
+}) {
+  return fetchJson<CharacterCardRecord>("/character-cards", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+}
+
+export function deleteCharacterCard(cardId: string) {
+  return fetchJson<{ success: boolean; clearedActiveCampaignIds: string[] }>(
+    `/character-cards/${cardId}`,
+    {
+      method: "DELETE"
+    }
+  );
+}
+
+export function setActiveCharacter(
+  campaignId: string,
+  body: { characterCardId: string | null }
+) {
+  return fetchJson<{
+    campaignId: string;
+    activeCharacter:
+      | {
+          campaignId: string;
+          characterCardId: string;
+          createdAt: string;
+          updatedAt: string;
+          characterCard: {
+            id: string;
+            name: string;
+            personality: string;
+            description: string;
+            scenario: string;
+            backstory: string;
+            classId: string;
+            portraitPath: string | null;
+            sourceType: "seeded" | "user-created";
+            createdAt: string;
+            updatedAt: string;
+          };
+        }
+      | null;
+  }>(`/campaigns/${campaignId}/active-character`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+}
+
+export function getCampaignChatMessages(campaignId: string) {
+  return fetchJson<
+    Array<{
+      id: string;
+      campaignId: string;
+      turnNumber: number | null;
+      role: "user" | "char" | "narrator" | "great-sage" | "system";
+      speakerId: string | null;
+      content: string;
+      metadataJson: string | null;
+      createdAt: string;
+    }>
+  >(`/campaigns/${campaignId}/chat-messages`);
 }
 
 export async function createCampaign(body: CreateCampaignBody) {
@@ -400,8 +529,96 @@ export function talkToCompanion(campaignId: string, npcId: string) {
   return fetchJson<{
     narration: string;
     resolvedResult: ResolvedResult;
+    replyRole?: "narrator" | "char";
+    replySpeakerId?: string | null;
   }>(`/campaigns/${campaignId}/companions/${npcId}/talk`, {
     method: "POST"
+  });
+}
+
+export function retryLastResponse(campaignId: string) {
+  return fetchJson<{
+    narration: string;
+    replyRole: "char" | "narrator" | "great-sage" | "system";
+    replySpeakerId: string | null;
+    responseMessageId: string;
+    selectedVariantId: string;
+    selectedVariantIndex: number;
+    variantCount: number;
+  }>(`/campaigns/${campaignId}/writer/retry-last`, {
+    method: "POST"
+  });
+}
+
+export function editLastResponse(campaignId: string, content: string) {
+  return fetchJson<{
+    narration: string;
+    replyRole: "char" | "narrator" | "great-sage" | "system";
+    replySpeakerId: string | null;
+    responseMessageId: string;
+    selectedVariantId: string;
+    selectedVariantIndex: number;
+    variantCount: number;
+    editedUserMessageId: string;
+    editedContent: string;
+  }>(`/campaigns/${campaignId}/writer/edit-last`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content })
+  });
+}
+
+export function selectResponseVariant(campaignId: string, body: { variantId: string }) {
+  return fetchJson<{
+    narration: string;
+    replyRole: "char" | "narrator" | "great-sage" | "system";
+    replySpeakerId: string | null;
+    responseMessageId: string;
+    selectedVariantId: string;
+    selectedVariantIndex: number;
+    variantCount: number;
+  }>(`/campaigns/${campaignId}/writer/select-variant`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+}
+
+export function branchConversation(campaignId: string) {
+  return fetchJson<{
+    deferred: boolean;
+    message: string;
+  }>(`/campaigns/${campaignId}/writer/branch`, {
+    method: "POST"
+  });
+}
+
+export function invokeGreatSage(campaignId: string, query?: string) {
+  return fetchJson<{
+    message: string;
+    role: "great-sage";
+  }>(`/campaigns/${campaignId}/great-sage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query })
+  });
+}
+
+export function invokeThreadSight(
+  campaignId: string,
+  body: {
+    targetType: "enemy" | "item" | "location" | "companion";
+    targetId?: string;
+  }
+) {
+  return fetchJson<{
+    title: string;
+    lines: string[];
+    detail: Record<string, unknown>;
+  }>(`/campaigns/${campaignId}/thread-sight`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
   });
 }
 

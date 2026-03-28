@@ -5,11 +5,17 @@ import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import {
   campaignIdParamSchema,
-  createCampaignBodySchema
+  createCharacterCardBodySchema,
+  createCampaignBodySchema,
+  setActiveCharacterBodySchema
 } from "@ellinia/shared";
 import { db } from "../db/client.js";
 import {
+  campaignActiveCharacter,
+  campaignMemorySummary,
   campaigns,
+  characterCards,
+  chatMessages,
   classTemplates,
   companionState,
   inventoryItems,
@@ -54,6 +60,10 @@ const personaPatchSchema = z.object({
 
 const favouritePatchSchema = z.object({
   starred: z.boolean()
+});
+
+const characterCardParamSchema = z.object({
+  cardId: z.string().min(1)
 });
 
 function extensionFromMime(mimeType?: string | null): "jpg" | "png" | "webp" | null {
@@ -202,6 +212,264 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
     }
   });
 
+  app.get("/character-cards", async (_, reply) => {
+    try {
+      const cards = await db
+        .select({
+          id: characterCards.id,
+          name: characterCards.name,
+          personality: characterCards.personality,
+          description: characterCards.description,
+          scenario: characterCards.scenario,
+          backstory: characterCards.backstory,
+          classId: characterCards.classId,
+          portraitPath: characterCards.portraitPath,
+          sourceType: characterCards.sourceType,
+          createdAt: characterCards.createdAt,
+          updatedAt: characterCards.updatedAt
+        })
+        .from(characterCards)
+        .orderBy(desc(characterCards.updatedAt), desc(characterCards.createdAt));
+
+      return reply.status(200).send(cards);
+    } catch (error) {
+      app.log.error(error);
+      return reply.status(500).send({ error: "Failed to load character cards." });
+    }
+  });
+
+  app.post("/character-cards", async (request, reply) => {
+    const bodyResult = createCharacterCardBodySchema.safeParse(request.body);
+    if (!bodyResult.success) {
+      return reply.status(400).send({ error: bodyResult.error.flatten() });
+    }
+
+    try {
+      const body = bodyResult.data;
+
+      const [classRow] = await db
+        .select({ id: classTemplates.id })
+        .from(classTemplates)
+        .where(eq(classTemplates.id, body.classId))
+        .limit(1);
+      if (!classRow) {
+        return reply.status(404).send({ error: "Class not found." });
+      }
+
+      const cardId = crypto.randomUUID();
+      await db.insert(characterCards).values({
+        id: cardId,
+        name: body.name,
+        personality: body.personality,
+        description: body.description,
+        scenario: body.scenario,
+        backstory: body.backstory,
+        classId: body.classId,
+        portraitPath: body.portraitPath ?? null,
+        sourceType: "user-created"
+      });
+
+      const [created] = await db
+        .select({
+          id: characterCards.id,
+          name: characterCards.name,
+          personality: characterCards.personality,
+          description: characterCards.description,
+          scenario: characterCards.scenario,
+          backstory: characterCards.backstory,
+          classId: characterCards.classId,
+          portraitPath: characterCards.portraitPath,
+          sourceType: characterCards.sourceType,
+          createdAt: characterCards.createdAt,
+          updatedAt: characterCards.updatedAt
+        })
+        .from(characterCards)
+        .where(eq(characterCards.id, cardId))
+        .limit(1);
+
+      return reply.status(201).send(created);
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to create character card." });
+    }
+  });
+
+  app.delete("/character-cards/:cardId", async (request, reply) => {
+    const paramsResult = characterCardParamSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+
+    const { cardId } = paramsResult.data;
+
+    try {
+      const [existingCard] = await db
+        .select({ id: characterCards.id })
+        .from(characterCards)
+        .where(eq(characterCards.id, cardId))
+        .limit(1);
+      if (!existingCard) {
+        return reply.status(404).send({ error: "Character card not found." });
+      }
+
+      const clearedActiveCampaignIds = await db.transaction(async (tx) => {
+        const activeRows = await tx
+          .select({ campaignId: campaignActiveCharacter.campaignId })
+          .from(campaignActiveCharacter)
+          .where(eq(campaignActiveCharacter.characterCardId, cardId));
+
+        await tx
+          .delete(campaignActiveCharacter)
+          .where(eq(campaignActiveCharacter.characterCardId, cardId));
+        await tx.delete(characterCards).where(eq(characterCards.id, cardId));
+
+        return activeRows.map((row) => row.campaignId);
+      });
+
+      return reply.status(200).send({
+        success: true,
+        clearedActiveCampaignIds
+      });
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to delete character card." });
+    }
+  });
+
+  app.patch("/campaigns/:id/active-character", async (request, reply) => {
+    const paramsResult = campaignIdParamSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+    const bodyResult = setActiveCharacterBodySchema.safeParse(request.body);
+    if (!bodyResult.success) {
+      return reply.status(400).send({ error: bodyResult.error.flatten() });
+    }
+
+    const { id: campaignId } = paramsResult.data;
+    const { characterCardId } = bodyResult.data;
+
+    try {
+      const [campaign] = await db
+        .select({ id: campaigns.id })
+        .from(campaigns)
+        .where(eq(campaigns.id, campaignId))
+        .limit(1);
+      if (!campaign) {
+        return reply.status(404).send({ error: "Campaign not found." });
+      }
+
+      if (characterCardId === null) {
+        await db
+          .delete(campaignActiveCharacter)
+          .where(eq(campaignActiveCharacter.campaignId, campaignId));
+        return reply.status(200).send({
+          campaignId,
+          activeCharacter: null
+        });
+      }
+
+      const [card] = await db
+        .select({
+          id: characterCards.id,
+          name: characterCards.name,
+          personality: characterCards.personality,
+          description: characterCards.description,
+          scenario: characterCards.scenario,
+          backstory: characterCards.backstory,
+          classId: characterCards.classId,
+          portraitPath: characterCards.portraitPath,
+          sourceType: characterCards.sourceType,
+          createdAt: characterCards.createdAt,
+          updatedAt: characterCards.updatedAt
+        })
+        .from(characterCards)
+        .where(eq(characterCards.id, characterCardId))
+        .limit(1);
+      if (!card) {
+        return reply.status(404).send({ error: "Character card not found." });
+      }
+
+      await db
+        .insert(campaignActiveCharacter)
+        .values({
+          campaignId,
+          characterCardId
+        })
+        .onConflictDoUpdate({
+          target: campaignActiveCharacter.campaignId,
+          set: {
+            characterCardId,
+            updatedAt: sql`CURRENT_TIMESTAMP`
+          }
+        });
+
+      const [active] = await db
+        .select({
+          campaignId: campaignActiveCharacter.campaignId,
+          characterCardId: campaignActiveCharacter.characterCardId,
+          createdAt: campaignActiveCharacter.createdAt,
+          updatedAt: campaignActiveCharacter.updatedAt
+        })
+        .from(campaignActiveCharacter)
+        .where(eq(campaignActiveCharacter.campaignId, campaignId))
+        .limit(1);
+
+      return reply.status(200).send({
+        campaignId,
+        activeCharacter: active
+          ? {
+              ...active,
+              characterCard: card
+            }
+          : null
+      });
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to set active character." });
+    }
+  });
+
+  app.get("/campaigns/:id/chat-messages", async (request, reply) => {
+    const paramsResult = campaignIdParamSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+
+    const { id: campaignId } = paramsResult.data;
+
+    try {
+      const [campaign] = await db
+        .select({ id: campaigns.id })
+        .from(campaigns)
+        .where(eq(campaigns.id, campaignId))
+        .limit(1);
+      if (!campaign) {
+        return reply.status(404).send({ error: "Campaign not found." });
+      }
+
+      const messages = await db
+        .select({
+          id: chatMessages.id,
+          campaignId: chatMessages.campaignId,
+          turnNumber: chatMessages.turnNumber,
+          role: chatMessages.role,
+          speakerId: chatMessages.speakerId,
+          content: chatMessages.content,
+          metadataJson: chatMessages.metadataJson,
+          createdAt: chatMessages.createdAt
+        })
+        .from(chatMessages)
+        .where(eq(chatMessages.campaignId, campaignId))
+        .orderBy(chatMessages.createdAt, chatMessages.id);
+
+      return reply.status(200).send(messages);
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to load chat messages." });
+    }
+  });
+
   app.get("/campaigns", async (_, reply) => {
     try {
       const list = await db
@@ -253,7 +521,9 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
         companions,
         companionTemplates,
         scene,
-        turns
+        turns,
+        activeCharacterRow,
+        transcriptMessages
       ] = await Promise.all([
         db
           .select()
@@ -307,7 +577,46 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
           })
           .from(turnHistory)
           .where(eq(turnHistory.campaignId, id))
-          .orderBy(turnHistory.turnNumber)
+          .orderBy(turnHistory.turnNumber),
+        db
+          .select({
+            campaignId: campaignActiveCharacter.campaignId,
+            characterCardId: campaignActiveCharacter.characterCardId,
+            createdAt: campaignActiveCharacter.createdAt,
+            updatedAt: campaignActiveCharacter.updatedAt,
+            cardId: characterCards.id,
+            cardName: characterCards.name,
+            cardPersonality: characterCards.personality,
+            cardDescription: characterCards.description,
+            cardScenario: characterCards.scenario,
+            cardBackstory: characterCards.backstory,
+            cardClassId: characterCards.classId,
+            cardPortraitPath: characterCards.portraitPath,
+            cardSourceType: characterCards.sourceType,
+            cardCreatedAt: characterCards.createdAt,
+            cardUpdatedAt: characterCards.updatedAt
+          })
+          .from(campaignActiveCharacter)
+          .innerJoin(
+            characterCards,
+            eq(campaignActiveCharacter.characterCardId, characterCards.id)
+          )
+          .where(eq(campaignActiveCharacter.campaignId, id))
+          .limit(1),
+        db
+          .select({
+            id: chatMessages.id,
+            campaignId: chatMessages.campaignId,
+            turnNumber: chatMessages.turnNumber,
+            role: chatMessages.role,
+            speakerId: chatMessages.speakerId,
+            content: chatMessages.content,
+            metadataJson: chatMessages.metadataJson,
+            createdAt: chatMessages.createdAt
+          })
+          .from(chatMessages)
+          .where(eq(chatMessages.campaignId, id))
+          .orderBy(chatMessages.createdAt, chatMessages.id)
       ]);
 
       const [location] =
@@ -337,7 +646,29 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
         companionState: companions,
         companionTemplates,
         sceneState: sceneWithLocation,
-        turnHistory: turns
+        turnHistory: turns,
+        activeCharacter: activeCharacterRow[0]
+          ? {
+              campaignId: activeCharacterRow[0].campaignId,
+              characterCardId: activeCharacterRow[0].characterCardId,
+              createdAt: activeCharacterRow[0].createdAt,
+              updatedAt: activeCharacterRow[0].updatedAt,
+              characterCard: {
+                id: activeCharacterRow[0].cardId,
+                name: activeCharacterRow[0].cardName,
+                personality: activeCharacterRow[0].cardPersonality,
+                description: activeCharacterRow[0].cardDescription,
+                scenario: activeCharacterRow[0].cardScenario,
+                backstory: activeCharacterRow[0].cardBackstory,
+                classId: activeCharacterRow[0].cardClassId,
+                portraitPath: activeCharacterRow[0].cardPortraitPath,
+                sourceType: activeCharacterRow[0].cardSourceType,
+                createdAt: activeCharacterRow[0].cardCreatedAt,
+                updatedAt: activeCharacterRow[0].cardUpdatedAt
+              }
+            }
+          : null,
+        chatMessages: transcriptMessages
       });
     } catch (error) {
       request.log.error(error);
@@ -563,6 +894,13 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
       }
 
       await db.transaction(async (tx) => {
+        await tx.delete(chatMessages).where(eq(chatMessages.campaignId, id));
+        await tx
+          .delete(campaignActiveCharacter)
+          .where(eq(campaignActiveCharacter.campaignId, id));
+        await tx
+          .delete(campaignMemorySummary)
+          .where(eq(campaignMemorySummary.campaignId, id));
         await tx.delete(turnHistory).where(eq(turnHistory.campaignId, id));
         await tx.delete(companionState).where(eq(companionState.campaignId, id));
         await tx.delete(unlockedSkills).where(eq(unlockedSkills.campaignId, id));

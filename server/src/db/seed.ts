@@ -12,6 +12,53 @@ import {
 
 async function ensureSchemaExtensions() {
   await db.run(sql.raw(`
+    CREATE TABLE IF NOT EXISTS character_cards (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      personality TEXT NOT NULL,
+      description TEXT NOT NULL,
+      scenario TEXT NOT NULL,
+      backstory TEXT NOT NULL,
+      class_id TEXT NOT NULL,
+      portrait_path TEXT,
+      source_type TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL
+    )
+  `));
+
+  await db.run(sql.raw(`
+    CREATE TABLE IF NOT EXISTS campaign_active_character (
+      campaign_id TEXT PRIMARY KEY,
+      character_card_id TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL
+    )
+  `));
+
+  await db.run(sql.raw(`
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      id TEXT PRIMARY KEY,
+      campaign_id TEXT NOT NULL,
+      turn_number INTEGER,
+      role TEXT NOT NULL,
+      speaker_id TEXT,
+      content TEXT NOT NULL,
+      metadata_json TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL
+    )
+  `));
+
+  await db.run(sql.raw(`
+    CREATE TABLE IF NOT EXISTS campaign_memory_summary (
+      campaign_id TEXT PRIMARY KEY,
+      summary_text TEXT NOT NULL,
+      based_on_turn_number INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL
+    )
+  `));
+
+  await db.run(sql.raw(`
     CREATE TABLE IF NOT EXISTS recipe_templates (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,

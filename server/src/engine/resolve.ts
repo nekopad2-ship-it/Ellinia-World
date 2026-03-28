@@ -94,6 +94,7 @@ export type CampaignResolutionState = {
     isSafe: boolean;
     craftingStations: string[];
   };
+  knownLocationIds: string[];
   inventory: InventoryWithTemplate[];
   activeQuests: ActiveQuestWithTemplate[];
   unlockedSkills: Array<{
@@ -1143,6 +1144,9 @@ function resolveTravel(state: CampaignResolutionState): ResolutionOutput {
   }
   if (!state.intent.targetId) {
     return reject(output, "You hesitate, unsure where to go.");
+  }
+  if (!state.knownLocationIds.includes(state.intent.targetId)) {
+    return reject(output, "You hesitate, unable to place that destination.");
   }
   if (state.intent.targetId === state.scene.locationId) {
     return output;

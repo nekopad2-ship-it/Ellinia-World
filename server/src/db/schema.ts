@@ -136,6 +136,28 @@ export const npcTemplates = sqliteTable("npc_templates", {
     .notNull()
 });
 
+export const characterCards = sqliteTable("character_cards", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  personality: text("personality").notNull(),
+  description: text("description").notNull(),
+  scenario: text("scenario").notNull(),
+  backstory: text("backstory").notNull(),
+  classId: text("class_id")
+    .notNull()
+    .references(() => classTemplates.id),
+  portraitPath: text("portrait_path"),
+  sourceType: text("source_type", {
+    enum: ["seeded", "user-created"]
+  }).notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull(),
+  updatedAt: text("updated_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
 export const campaigns = sqliteTable("campaigns", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
@@ -283,6 +305,49 @@ export const sceneState = sqliteTable("scene_state", {
   sceneDescription: text("scene_description").notNull(),
   inCombat: integer("in_combat", { mode: "boolean" }).notNull(),
   updatedAt: text("updated_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const campaignActiveCharacter = sqliteTable("campaign_active_character", {
+  campaignId: text("campaign_id")
+    .primaryKey()
+    .references(() => campaigns.id),
+  characterCardId: text("character_card_id")
+    .notNull()
+    .references(() => characterCards.id),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull(),
+  updatedAt: text("updated_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const campaignMemorySummary = sqliteTable("campaign_memory_summary", {
+  campaignId: text("campaign_id")
+    .primaryKey()
+    .references(() => campaigns.id),
+  summaryText: text("summary_text").notNull(),
+  basedOnTurnNumber: integer("based_on_turn_number").notNull().default(0),
+  updatedAt: text("updated_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const chatMessages = sqliteTable("chat_messages", {
+  id: text("id").primaryKey(),
+  campaignId: text("campaign_id")
+    .notNull()
+    .references(() => campaigns.id),
+  turnNumber: integer("turn_number"),
+  role: text("role", {
+    enum: ["user", "char", "narrator", "great-sage", "system"]
+  }).notNull(),
+  speakerId: text("speaker_id"),
+  content: text("content").notNull(),
+  metadataJson: text("metadata_json"),
+  createdAt: text("created_at")
     .default(sql`CURRENT_TIMESTAMP`)
     .notNull()
 });

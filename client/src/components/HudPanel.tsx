@@ -250,7 +250,11 @@ export function HudPanel() {
         addStoryEntry(
           intent.rawText ?? `Action: ${intent.actionType}`,
           data.narration,
-          "resolvedResult" in data ? data.resolvedResult : null
+          "resolvedResult" in data ? data.resolvedResult : null,
+          {
+            role: "replyRole" in data ? data.replyRole ?? "narrator" : "narrator",
+            speakerId: "replySpeakerId" in data ? data.replySpeakerId ?? null : null
+          }
         );
       }
 
@@ -307,7 +311,10 @@ export function HudPanel() {
     onSuccess: async (data, npcId) => {
       const companionName =
         companionRows.find((row) => row.template.id === npcId)?.template.name ?? "Companion";
-      addStoryEntry(`Talk to ${companionName}`, data.narration, data.resolvedResult);
+      addStoryEntry(`Talk to ${companionName}`, data.narration, data.resolvedResult, {
+        role: data.replyRole ?? "char",
+        speakerId: data.replySpeakerId ?? npcId
+      });
       await refreshCampaignState();
     },
     onSettled: () => {
@@ -317,7 +324,10 @@ export function HudPanel() {
 
   const triggerIntent = (intent: PlayerIntent) => {
     if (controlsDisabled || isTurnProcessing) return;
-    actionMutation.mutate(intent);
+    actionMutation.mutate({
+      ...intent,
+      inputMode: intent.inputMode ?? "act"
+    });
   };
 
   return (

@@ -7,12 +7,15 @@ import { campaignIdParamSchema } from "@ellinia/shared";
 import { db } from "../db/client.js";
 import {
   campaigns,
+  chatMessages,
   classTemplates,
   companionState,
   npcTemplates,
   playerState,
   turnHistory
 } from "../db/schema.js";
+import { buildTurnMetadata, stringifyMetadata } from "../llm/chatMetadata.js";
+import { finalizeLatestWriterVariantGroup } from "../llm/writerVariants.js";
 
 const DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
 const DEEPSEEK_MODEL = "deepseek-chat";
@@ -27,6 +30,21 @@ function extensionFromMime(mimeType?: string | null): "jpg" | "png" | "webp" | n
   if (mimeType === "image/png") return "png";
   if (mimeType === "image/webp") return "webp";
   return null;
+}
+
+function normalizeCompanionReply(content: string, companionName: string): string {
+  const trimmed = content.trim();
+  const normalizedContent = trimmed.toLowerCase();
+  const prefixes = [`${companionName}:`, `${companionName} -`, `${companionName} --`];
+
+  for (const prefix of prefixes) {
+    const normalizedPrefix = prefix.toLowerCase();
+    if (normalizedContent.startsWith(normalizedPrefix)) {
+      return trimmed.slice(prefix.length).trim();
+    }
+  }
+
+  return trimmed;
 }
 
 async function narrateCompanionTalk(input: {
@@ -44,11 +62,21 @@ async function narrateCompanionTalk(input: {
   }
 
   const prompt = `[SYSTEM]
-You are the narrator of Ellinia, a dark fantasy isekai RPG.
-Write a short dialogue exchange between player and companion.
-Keep it to 1-2 short paragraphs.
-No mechanics or numbers.
-Keep voices distinct and grounded.
+You are ${input.companionName}, an in-world companion in Ellinia.
+Write one direct in-character reply to the player.
+This is chat-first character dialogue, not detached scene narration.
+Keep it concise: 3-8 sentences.
+
+Do:
+- Speak directly to the player as ${input.companionName}.
+- Use first-person voice and short action beats only when natural.
+- Keep tone grounded to personality and relationship context.
+
+Do not:
+- Write omniscient or detached narrator prose.
+- Write a multi-character exchange.
+- Add speaker tags, labels, markdown, or section headers.
+- Mention mechanics, numbers, or system internals.
 
 [PLAYER]
 Name: ${input.playerName}
@@ -93,7 +121,7 @@ ${JSON.stringify(input.recentHistory)}
   if (!narration) {
     throw new Error("DeepSeek API returned no dialogue content.");
   }
-  return narration;
+  return normalizeCompanionReply(narration, input.companionName);
 }
 
 export const companionsRoute: FastifyPluginAsync = async (app) => {
@@ -353,10 +381,70 @@ export const companionsRoute: FastifyPluginAsync = async (app) => {
         narration,
         resolvedResultJson: JSON.stringify(resolvedResult)
       });
+      await finalizeLatestWriterVariantGroup(campaignId);
+      const now = Date.now();
+      await db.insert(chatMessages).values({
+        id: crypto.randomUUID(),
+        campaignId,
+        turnNumber: nextTurnNumber,
+        role: "user",
+        speakerId: null,
+        content: `Talk to ${companionNpc.name}`,
+        metadataJson: stringifyMetadata({
+          source: "companion-talk",
+          actionType: "talk",
+          inputMode: "say",
+          route: {
+            resolvedMode: "conversation",
+            confidence: "high",
+            addresseeHint: companionNpc.id,
+            mechanicalIntentHint: "talk",
+            reasonCodes: ["explicit-companion-talk-route"]
+          },
+          responseRole: "char",
+          responseSpeakerId: companionNpc.id
+        }),
+        createdAt: new Date(now).toISOString()
+      });
+      const companionReplyRole = "char" as const;
+      const companionReplySpeakerId = companionNpc.id;
+      const companionReplyMetadata = buildTurnMetadata({
+        actionType: "talk",
+        inputMode: "say",
+        routeResult: {
+          resolvedMode: "conversation",
+          confidence: "high",
+          addresseeHint: companionNpc.id,
+          mechanicalIntentHint: "talk",
+          reasonCodes: ["explicit-companion-talk-route"]
+        },
+        responseRole: companionReplyRole,
+        responseSpeakerId: companionReplySpeakerId,
+        memoryTrace: {
+          essentialsCount: 0,
+          triggeredLoreIds: [],
+          canonSliceIds: [],
+          rollingSummaryTurn: nextTurnNumber
+        }
+      });
+      companionReplyMetadata.source = "companion-talk";
+
+      await db.insert(chatMessages).values({
+        id: crypto.randomUUID(),
+        campaignId,
+        turnNumber: nextTurnNumber,
+        role: companionReplyRole,
+        speakerId: companionReplySpeakerId,
+        content: narration,
+        metadataJson: stringifyMetadata(companionReplyMetadata),
+        createdAt: new Date(now + 1).toISOString()
+      });
 
       return reply.status(200).send({
         narration,
-        resolvedResult
+        resolvedResult,
+        replyRole: companionReplyRole,
+        replySpeakerId: companionReplySpeakerId
       });
     } catch (error) {
       request.log.error(error);

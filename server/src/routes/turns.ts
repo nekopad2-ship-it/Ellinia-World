@@ -3,11 +3,18 @@ import type { FastifyPluginAsync } from "fastify";
 import {
   narrationRequestSchema,
   campaignIdParamSchema,
-  playerIntentSchema
+  playerIntentSchema,
+  type ResolvedResult,
+  type TurnInputMode,
+  type TurnRouteResult
 } from "@ellinia/shared";
 import { db } from "../db/client.js";
 import {
+  campaignActiveCharacter,
+  campaignMemorySummary,
   campaigns,
+  characterCards,
+  chatMessages,
   classTemplates,
   companionState,
   inventoryItems,
@@ -25,6 +32,11 @@ import {
 } from "../db/schema.js";
 import { narrate } from "../llm/narrate.js";
 import { persistResolution, resolve } from "../engine/resolve.js";
+import { routeTurn } from "../llm/turnRouter.js";
+import { chooseSpeaker } from "../llm/speakerGovernance.js";
+import { buildMemoryContext, rollSummaryText } from "../llm/memoryStack.js";
+import { buildTurnMetadata, stringifyMetadata } from "../llm/chatMetadata.js";
+import { finalizeLatestWriterVariantGroup } from "../llm/writerVariants.js";
 
 const DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
 
@@ -35,12 +47,184 @@ type ExtractionOutput = {
   confidence?: "high" | "medium" | "low";
 };
 
+type LocationReference = {
+  id: string;
+  name: string;
+};
+
 function deathResponse(playerName: string) {
   return {
     success: false,
     rejectionReason: "death",
     narration: `${playerName} has fallen.`
   } as const;
+}
+
+function nonEmptyContent(value: string | null | undefined, fallback: string) {
+  const trimmed = value?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : fallback;
+}
+
+function bridgeNarration(args: {
+  actionType: string;
+  success: boolean;
+  rejectionReason: string | null;
+}) {
+  if (!args.success && args.rejectionReason) return args.rejectionReason;
+  if (args.actionType === "equip" || args.actionType === "use-item") {
+    return "The action is carried out in practiced silence.";
+  }
+  return "The action resolves.";
+}
+
+function normalizeInputMode(intent: { source: string; inputMode?: TurnInputMode }): TurnInputMode {
+  if (intent.inputMode) return intent.inputMode;
+  if (intent.source === "button" || intent.source === "command-word") return "act";
+  return "free-story";
+}
+
+function parseActiveEnemies(activeEnemiesJson: string) {
+  try {
+    const parsed = JSON.parse(activeEnemiesJson) as Array<{
+      instanceId: string;
+      name: string;
+    }>;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function canonicalizeLocationText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/['’`]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function stripLeadingArticles(value: string): string {
+  return value.replace(/^(the|a|an)\s+/i, "").trim();
+}
+
+function buildLocationAliasMap(locationRows: LocationReference[]): Map<string, string> {
+  const aliasMap = new Map<string, string>();
+
+  const addAlias = (alias: string, locationId: string) => {
+    const normalized = stripLeadingArticles(canonicalizeLocationText(alias));
+    if (!normalized) return;
+    aliasMap.set(normalized, locationId);
+  };
+
+  for (const locationRow of locationRows) {
+    addAlias(locationRow.id, locationRow.id);
+    addAlias(locationRow.id.replace(/-/g, " "), locationRow.id);
+    addAlias(locationRow.name, locationRow.id);
+  }
+
+  return aliasMap;
+}
+
+function resolveLocationIdFromText(
+  text: string,
+  aliasMap: Map<string, string>
+): string | null {
+  const normalizedText = stripLeadingArticles(canonicalizeLocationText(text));
+  if (!normalizedText) return null;
+
+  const directMatch = aliasMap.get(normalizedText);
+  if (directMatch) return directMatch;
+
+  const padded = ` ${normalizedText} `;
+  let bestMatch: { id: string; length: number } | null = null;
+  for (const [alias, id] of aliasMap) {
+    if (alias.length < 3) continue;
+    if (!padded.includes(` ${alias} `)) continue;
+    if (!bestMatch || alias.length > bestMatch.length) {
+      bestMatch = { id, length: alias.length };
+    }
+  }
+
+  return bestMatch?.id ?? null;
+}
+
+function resolveCanonicalTravelTargetId(args: {
+  targetId: string | null | undefined;
+  rawText: string | null | undefined;
+  locationRows: LocationReference[];
+}): string | null {
+  const aliasMap = buildLocationAliasMap(args.locationRows);
+
+  if (args.targetId) {
+    const fromTarget = resolveLocationIdFromText(args.targetId, aliasMap);
+    if (fromTarget) return fromTarget;
+  }
+
+  if (!args.rawText) return null;
+
+  const fromRawText = resolveLocationIdFromText(args.rawText, aliasMap);
+  if (fromRawText) return fromRawText;
+
+  const toPhrase = args.rawText.match(
+    /\b(?:travel|go|move|head)\s+(?:to|toward|towards)\s+([^,.!?;]+)/i
+  );
+  if (toPhrase?.[1]) {
+    const fromPhrase = resolveLocationIdFromText(toPhrase[1], aliasMap);
+    if (fromPhrase) return fromPhrase;
+  }
+
+  return null;
+}
+
+async function writeTurnTranscript(args: {
+  campaignId: string;
+  turnNumber: number | null;
+  actionType: string;
+  inputMode: TurnInputMode;
+  routeResult: TurnRouteResult;
+  userContent: string | null | undefined;
+  responseContent: string | null | undefined;
+  responseRole: "narrator" | "char";
+  responseSpeakerId?: string | null;
+  memoryTrace?: {
+    essentialsCount: number;
+    triggeredLoreIds: string[];
+    canonSliceIds: string[];
+    rollingSummaryTurn: number | null;
+  };
+}) {
+  await finalizeLatestWriterVariantGroup(args.campaignId);
+
+  const now = Date.now();
+  const baseMetadata = buildTurnMetadata({
+    actionType: args.actionType,
+    inputMode: args.inputMode,
+    routeResult: args.routeResult,
+    responseRole: args.responseRole,
+    responseSpeakerId: args.responseSpeakerId ?? null,
+    memoryTrace: args.memoryTrace
+  });
+
+  await db.insert(chatMessages).values({
+    id: crypto.randomUUID(),
+    campaignId: args.campaignId,
+    turnNumber: args.turnNumber,
+    role: "user",
+    speakerId: null,
+    content: nonEmptyContent(args.userContent, `Action: ${args.actionType}`),
+    metadataJson: stringifyMetadata(baseMetadata),
+    createdAt: new Date(now).toISOString()
+  });
+  await db.insert(chatMessages).values({
+    id: crypto.randomUUID(),
+    campaignId: args.campaignId,
+    turnNumber: args.turnNumber,
+    role: args.responseRole,
+    speakerId: args.responseSpeakerId ?? null,
+    content: nonEmptyContent(args.responseContent, "The action resolves."),
+    metadataJson: stringifyMetadata(baseMetadata),
+    createdAt: new Date(now + 1).toISOString()
+  });
 }
 
 function extractJsonObject(text: string): string {
@@ -58,6 +242,7 @@ async function extractIntentFromFreeform(args: {
   rawText: string;
   nearbyEntities: Array<{ id: string; name: string }>;
   inventoryItems: Array<{ id: string; name: string }>;
+  locations: LocationReference[];
 }): Promise<ExtractionOutput | null> {
   const apiKey = process.env.DEEPSEEK_API_KEY;
   if (!apiKey) return null;
@@ -82,6 +267,9 @@ ${JSON.stringify(args.nearbyEntities)}
 [AVAILABLE ITEMS]
 ${JSON.stringify(args.inventoryItems)}
 
+[AVAILABLE LOCATIONS]
+${JSON.stringify(args.locations)}
+
 [EXPECTED OUTPUT FORMAT]
 {
   "actionType": "attack",
@@ -93,7 +281,8 @@ If you cannot confidently parse an action, return:
 {
   "actionType": "unknown",
   "confidence": "low"
-}`;
+}
+For travel actions, use a canonical location id from [AVAILABLE LOCATIONS] as targetId when possible.`;
 
   const response = await fetch(DEEPSEEK_URL, {
     method: "POST",
@@ -124,6 +313,46 @@ If you cannot confidently parse an action, return:
   }
 }
 
+function toBaseResolvedResult(): ResolvedResult {
+  return {
+    success: true,
+    rejectionReason: null,
+    changes: [],
+    rollDetails: null
+  };
+}
+
+async function upsertRollingSummary(args: {
+  campaignId: string;
+  turnNumber: number;
+  playerInput: string;
+  responseContent: string;
+  existingSummary: string | null;
+}) {
+  const summaryText = rollSummaryText({
+    existingSummary: args.existingSummary,
+    turnNumber: args.turnNumber,
+    playerInput: args.playerInput,
+    responseContent: args.responseContent
+  });
+
+  await db
+    .insert(campaignMemorySummary)
+    .values({
+      campaignId: args.campaignId,
+      summaryText,
+      basedOnTurnNumber: args.turnNumber
+    })
+    .onConflictDoUpdate({
+      target: campaignMemorySummary.campaignId,
+      set: {
+        summaryText,
+        basedOnTurnNumber: args.turnNumber,
+        updatedAt: sql`CURRENT_TIMESTAMP`
+      }
+    });
+}
+
 export const turnsRoute: FastifyPluginAsync = async (app) => {
   app.post("/campaigns/:id/turn", async (request, reply) => {
     const paramsResult = campaignIdParamSchema.safeParse(request.params);
@@ -138,6 +367,7 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
 
     const { id } = paramsResult.data;
     const intent = bodyResult.data;
+    const inputMode = normalizeInputMode(intent);
 
     try {
       const [campaign] = await db
@@ -166,14 +396,6 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         return reply.status(404).send({ error: "Campaign runtime state not found." });
       }
 
-      if (player.hpCurrent <= 0) {
-        await db
-          .update(playerState)
-          .set({ hpCurrent: 0 })
-          .where(eq(playerState.campaignId, id));
-        return reply.status(200).send(deathResponse(player.name));
-      }
-
       const [classTemplate] = await db
         .select()
         .from(classTemplates)
@@ -189,6 +411,13 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
       if (!classTemplate || !location) {
         return reply.status(404).send({ error: "Class or location data missing." });
       }
+
+      const locationRows = await db
+        .select({
+          id: locations.id,
+          name: locations.name
+        })
+        .from(locations);
 
       const inventory = await db
         .select({
@@ -262,17 +491,7 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
           )
         );
 
-      const activeEnemies = (() => {
-        try {
-          const parsed = JSON.parse(scene.activeEnemiesJson) as Array<{
-            instanceId: string;
-            name: string;
-          }>;
-          return Array.isArray(parsed) ? parsed : [];
-        } catch {
-          return [];
-        }
-      })();
+      const activeEnemies = parseActiveEnemies(scene.activeEnemiesJson);
 
       const recentTurns = await db
         .select({
@@ -290,6 +509,15 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         .from(turnHistory)
         .where(eq(turnHistory.campaignId, id))
         .orderBy(desc(turnHistory.turnNumber))
+        .limit(1);
+
+      const [rollingSummaryRow] = await db
+        .select({
+          summaryText: campaignMemorySummary.summaryText,
+          basedOnTurnNumber: campaignMemorySummary.basedOnTurnNumber
+        })
+        .from(campaignMemorySummary)
+        .where(eq(campaignMemorySummary.campaignId, id))
         .limit(1);
 
       const companions = await db
@@ -313,7 +541,208 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         .innerJoin(classTemplates, eq(npcTemplates.classId, classTemplates.id))
         .where(and(eq(companionState.campaignId, id), eq(companionState.isActive, true)));
 
+      const [activeCharacterRow] = await db
+        .select({
+          id: characterCards.id,
+          name: characterCards.name,
+          personality: characterCards.personality,
+          description: characterCards.description,
+          scenario: characterCards.scenario,
+          backstory: characterCards.backstory,
+          classId: characterCards.classId
+        })
+        .from(campaignActiveCharacter)
+        .innerJoin(characterCards, eq(campaignActiveCharacter.characterCardId, characterCards.id))
+        .where(eq(campaignActiveCharacter.campaignId, id))
+        .limit(1);
+
+      const routeResult = await routeTurn({
+        intent: {
+          ...intent,
+          inputMode
+        },
+        addresseeCandidates: [
+          ...(activeCharacterRow
+            ? [{ id: activeCharacterRow.id, name: activeCharacterRow.name, type: "active-character" as const }]
+            : []),
+          ...companions.map((companion) => ({
+            id: companion.npcTemplateId,
+            name: companion.name,
+            type: "companion" as const
+          }))
+        ]
+      });
+
+      const speakerDecision = chooseSpeaker({
+        routeResult,
+        activeCharacter: activeCharacterRow
+          ? {
+              id: activeCharacterRow.id,
+              name: activeCharacterRow.name
+            }
+          : null,
+        companions: companions.map((companion) => ({
+          speakerId: companion.npcTemplateId,
+          npcTemplateId: companion.npcTemplateId,
+          name: companion.name,
+          isActive: companion.isActive
+        }))
+      });
+
+      if (player.hpCurrent <= 0) {
+        await db
+          .update(playerState)
+          .set({ hpCurrent: 0 })
+          .where(eq(playerState.campaignId, id));
+        await writeTurnTranscript({
+          campaignId: id,
+          turnNumber: null,
+          actionType: intent.actionType,
+          inputMode,
+          routeResult,
+          userContent: intent.rawText,
+          responseContent: `${player.name} has fallen.`,
+          responseRole: "narrator",
+          responseSpeakerId: null,
+          memoryTrace: {
+            essentialsCount: 0,
+            triggeredLoreIds: [],
+            canonSliceIds: [],
+            rollingSummaryTurn: rollingSummaryRow?.basedOnTurnNumber ?? null
+          }
+        });
+        return reply.status(200).send({
+          ...deathResponse(player.name),
+          routeResult,
+          inputMode
+        });
+      }
+
       const nextTurnNumber = (lastTurn?.turnNumber ?? 0) + 1;
+
+      if (routeResult.resolvedMode === "conversation") {
+        const memoryContext = buildMemoryContext({
+          locationId: scene.locationId,
+          locationName: location.name,
+          playerName: player.name,
+          playerClassId: player.classId,
+          playerClassName: classTemplate.name,
+          playerClassIsSupport: classTemplate.isSupport,
+          activeCharacterName: activeCharacterRow?.name,
+          activeCharacterClassId: activeCharacterRow?.classId,
+          companions: companions.map((companion) => ({
+            name: companion.name,
+            relationshipValue: companion.relationshipValue,
+            isActive: companion.isActive
+          })),
+          rollingSummary: rollingSummaryRow?.summaryText ?? null,
+          includeSageHooks: true
+        });
+
+        const narrationRequest = narrationRequestSchema.parse({
+          resolvedResult: toBaseResolvedResult(),
+          sceneContext: {
+            locationId: scene.locationId,
+            activeEnemies,
+            companionsPresent: companions.map((companion) => ({
+              id: companion.id,
+              npcTemplateId: companion.npcTemplateId,
+              name: companion.name,
+              personality: companion.personality,
+              class: companion.className,
+              relationshipValue: companion.relationshipValue,
+              hpCurrent: companion.hpCurrent,
+              hpMax: companion.hpMax,
+              isActive: companion.isActive
+            }))
+          },
+          recentHistory: recentTurns
+            .slice()
+            .reverse()
+            .map((turn) => `Turn ${turn.turnNumber}: ${turn.playerInput}\n${turn.narration}`),
+          playerCard: {
+            name: player.name,
+            class: classTemplate.name,
+            personality: player.personality
+          },
+          activeCharacterCard: activeCharacterRow
+            ? {
+                id: activeCharacterRow.id,
+                name: activeCharacterRow.name,
+                personality: activeCharacterRow.personality,
+                description: activeCharacterRow.description,
+                scenario: activeCharacterRow.scenario,
+                backstory: activeCharacterRow.backstory,
+                classId: activeCharacterRow.classId
+              }
+            : undefined,
+          companionCards: companions.map((companion) => ({
+            id: companion.npcTemplateId,
+            name: companion.name,
+            personality: companion.personality,
+            class: companion.className
+          })),
+          replyMode:
+            speakerDecision.responseRole === "char" ? "char-primary" : "narrator-primary",
+          playerUtterance: intent.rawText ?? "",
+          resolvedMode: "conversation",
+          inputMode,
+          memoryContext: {
+            essentials: memoryContext.essentials,
+            triggeredLore: memoryContext.triggeredLore,
+            rollingSummary: memoryContext.rollingSummary,
+            canonSlices: memoryContext.canonSlices.map((slice) => ({
+              id: slice.id,
+              title: slice.title,
+              content: slice.content
+            }))
+          }
+        });
+
+        const narration = await narrate(narrationRequest);
+
+        await db.insert(turnHistory).values({
+          id: crypto.randomUUID(),
+          campaignId: id,
+          turnNumber: nextTurnNumber,
+          playerInput: intent.rawText ?? "Conversation",
+          narration,
+          resolvedResultJson: JSON.stringify(toBaseResolvedResult())
+        });
+
+        await upsertRollingSummary({
+          campaignId: id,
+          turnNumber: nextTurnNumber,
+          playerInput: intent.rawText ?? "Conversation",
+          responseContent: narration,
+          existingSummary: rollingSummaryRow?.summaryText ?? null
+        });
+
+        await writeTurnTranscript({
+          campaignId: id,
+          turnNumber: nextTurnNumber,
+          actionType: intent.actionType,
+          inputMode,
+          routeResult,
+          userContent: intent.rawText,
+          responseContent: narration,
+          responseRole: speakerDecision.responseRole,
+          responseSpeakerId: speakerDecision.responseSpeakerId,
+          memoryTrace: {
+            ...memoryContext.trace,
+            rollingSummaryTurn: rollingSummaryRow?.basedOnTurnNumber ?? null
+          }
+        });
+
+        return reply.status(200).send({
+          resolvedResult: toBaseResolvedResult(),
+          narration,
+          replyRole: speakerDecision.responseRole,
+          replySpeakerId: speakerDecision.responseSpeakerId,
+          routeResult,
+          inputMode
+        });
+      }
 
       const unlockedSkillState = unlockedSkillRows.map((entry) => ({
         ...entry,
@@ -330,7 +759,23 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
           )
       );
 
-      let effectiveIntent = intent;
+      let effectiveIntent = {
+        ...intent,
+        inputMode
+      };
+      if (
+        routeResult.mechanicalIntentHint &&
+        intent.source === "freeform-ai" &&
+        effectiveIntent.actionType === "inspect"
+      ) {
+        const hintedCandidate = {
+          ...effectiveIntent,
+          actionType: routeResult.mechanicalIntentHint
+        };
+        const parsedHinted = playerIntentSchema.safeParse(hintedCandidate);
+        if (parsedHinted.success) effectiveIntent = { ...parsedHinted.data, inputMode };
+      }
+
       if (intent.source === "freeform-ai" && intent.rawText?.trim()) {
         const extracted = await extractIntentFromFreeform({
           rawText: intent.rawText,
@@ -344,21 +789,70 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
           inventoryItems: inventory.map((item) => ({
             id: item.itemTemplateId,
             name: item.name
-          }))
+          })),
+          locations: locationRows
         });
 
         if (extracted && extracted.actionType !== "unknown" && extracted.confidence !== "low") {
           const candidate = {
-            ...intent,
-            actionType: extracted.actionType as typeof intent.actionType,
+            ...effectiveIntent,
+            actionType: extracted.actionType as typeof effectiveIntent.actionType,
             targetId: extracted.targetId ?? null,
             itemId: extracted.itemId ?? null
           };
           const parsedCandidate = playerIntentSchema.safeParse(candidate);
           if (parsedCandidate.success) {
-            effectiveIntent = parsedCandidate.data;
+            effectiveIntent = { ...parsedCandidate.data, inputMode };
           }
         }
+      }
+
+      if (effectiveIntent.actionType === "travel") {
+        const canonicalTravelTargetId = resolveCanonicalTravelTargetId({
+          targetId: effectiveIntent.targetId,
+          rawText: effectiveIntent.rawText ?? intent.rawText ?? null,
+          locationRows
+        });
+
+        if (!canonicalTravelTargetId) {
+          const rejectionNarration = "You pause, unable to place that destination on your route.";
+          const unresolvedTravelResult: ResolvedResult = {
+            success: false,
+            rejectionReason: rejectionNarration,
+            changes: [],
+            rollDetails: null
+          };
+
+          await writeTurnTranscript({
+            campaignId: id,
+            turnNumber: nextTurnNumber,
+            actionType: effectiveIntent.actionType,
+            inputMode,
+            routeResult,
+            userContent: intent.rawText ?? effectiveIntent.rawText,
+            responseContent: rejectionNarration,
+            responseRole: "narrator",
+            responseSpeakerId: null,
+            memoryTrace: {
+              essentialsCount: 0,
+              triggeredLoreIds: [],
+              canonSliceIds: [],
+              rollingSummaryTurn: rollingSummaryRow?.basedOnTurnNumber ?? null
+            }
+          });
+
+          return reply.status(200).send({
+            resolvedResult: unresolvedTravelResult,
+            narration: rejectionNarration,
+            routeResult,
+            inputMode
+          });
+        }
+
+        effectiveIntent = {
+          ...effectiveIntent,
+          targetId: canonicalTravelTargetId
+        };
       }
 
       const resolution = resolve(effectiveIntent, {
@@ -378,6 +872,7 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
             }
           })()
         },
+        knownLocationIds: locationRows.map((locationRow) => locationRow.id),
         inventory,
         activeQuests,
         unlockedSkills: unlockedSkillState,
@@ -408,31 +903,72 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
       const isSilentInventoryAction =
         effectiveIntent.actionType === "equip" || effectiveIntent.actionType === "use-item";
       if (isSilentInventoryAction) {
+        await writeTurnTranscript({
+          campaignId: id,
+          turnNumber: nextTurnNumber,
+          actionType: effectiveIntent.actionType,
+          inputMode,
+          routeResult,
+          userContent: intent.rawText ?? effectiveIntent.rawText,
+          responseContent: bridgeNarration({
+            actionType: effectiveIntent.actionType,
+            success: resolution.resolvedResult.success,
+            rejectionReason: resolution.resolvedResult.rejectionReason
+          }),
+          responseRole: "narrator",
+          responseSpeakerId: null,
+          memoryTrace: {
+            essentialsCount: 0,
+            triggeredLoreIds: [],
+            canonSliceIds: [],
+            rollingSummaryTurn: rollingSummaryRow?.basedOnTurnNumber ?? null
+          }
+        });
         return reply.status(200).send({
           resolvedResult: resolution.resolvedResult,
-          narration: ""
+          narration: "",
+          routeResult,
+          inputMode
         });
       }
 
-      const deathEntry = resolution.resolvedResult.changes.find(
-        (change) => change.type === "death"
-      );
+      const deathEntry = resolution.resolvedResult.changes.find((change) => change.type === "death");
       if (deathEntry) {
         const playerName =
           typeof deathEntry.playerName === "string" && deathEntry.playerName.trim().length > 0
             ? deathEntry.playerName
             : player.name;
+        const deathNarration = `${playerName} has fallen.`;
+        await writeTurnTranscript({
+          campaignId: id,
+          turnNumber: nextTurnNumber,
+          actionType: effectiveIntent.actionType,
+          inputMode,
+          routeResult,
+          userContent: intent.rawText ?? effectiveIntent.rawText,
+          responseContent: deathNarration,
+          responseRole: "narrator",
+          responseSpeakerId: null,
+          memoryTrace: {
+            essentialsCount: 0,
+            triggeredLoreIds: [],
+            canonSliceIds: [],
+            rollingSummaryTurn: rollingSummaryRow?.basedOnTurnNumber ?? null
+          }
+        });
         await db
           .update(playerState)
           .set({ hpCurrent: 0 })
           .where(eq(playerState.campaignId, id));
 
-        return reply.status(200).send(deathResponse(playerName));
+        return reply.status(200).send({
+          ...deathResponse(playerName),
+          routeResult,
+          inputMode
+        });
       }
 
-      const craftChange = resolution.resolvedResult.changes.find(
-        (change) => change.type === "craft"
-      );
+      const craftChange = resolution.resolvedResult.changes.find((change) => change.type === "craft");
       const craftedRecipe =
         effectiveIntent.actionType === "craft" && craftChange
           ? recipes.find((recipe) => recipe.id === String(craftChange.recipeId))
@@ -440,6 +976,24 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
       const dokyeomActive = resolution.updatedCompanions.some(
         (companion) => companion.isActive && companion.npcTemplateId === "dokyeom"
       );
+
+      const memoryContext = buildMemoryContext({
+        locationId: resolution.updatedScene.locationId,
+        locationName: location.name,
+        playerName: resolution.updatedPlayer.name,
+        playerClassId: player.classId,
+        playerClassName: classTemplate.name,
+        playerClassIsSupport: classTemplate.isSupport,
+        activeCharacterName: activeCharacterRow?.name,
+        activeCharacterClassId: activeCharacterRow?.classId,
+        companions: resolution.updatedCompanions.map((companion) => ({
+          name: companion.name,
+          relationshipValue: companion.relationshipValue,
+          isActive: companion.isActive
+        })),
+        rollingSummary: rollingSummaryRow?.summaryText ?? null,
+        includeSageHooks: true
+      });
 
       const narrationRequest = narrationRequestSchema.parse({
         resolvedResult: resolution.resolvedResult,
@@ -449,15 +1003,15 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
           companionsPresent: resolution.updatedCompanions
             .filter((companion) => companion.isActive)
             .map((companion) => ({
-            id: companion.id,
-            npcTemplateId: companion.npcTemplateId,
-            name: companion.name,
-            personality: companion.personality,
-            class: companion.className,
-            relationshipValue: companion.relationshipValue,
-            hpCurrent: companion.hpCurrent,
-            hpMax: companion.hpMax,
-            isActive: companion.isActive
+              id: companion.id,
+              npcTemplateId: companion.npcTemplateId,
+              name: companion.name,
+              personality: companion.personality,
+              class: companion.className,
+              relationshipValue: companion.relationshipValue,
+              hpCurrent: companion.hpCurrent,
+              hpMax: companion.hpMax,
+              isActive: companion.isActive
             })),
           craftingContext:
             effectiveIntent.actionType === "craft" && craftedRecipe
@@ -481,14 +1035,39 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
           class: classTemplate.name,
           personality: resolution.updatedPlayer.personality
         },
+        activeCharacterCard: activeCharacterRow
+          ? {
+              id: activeCharacterRow.id,
+              name: activeCharacterRow.name,
+              personality: activeCharacterRow.personality,
+              description: activeCharacterRow.description,
+              scenario: activeCharacterRow.scenario,
+              backstory: activeCharacterRow.backstory,
+              classId: activeCharacterRow.classId
+            }
+          : undefined,
+        replyMode: speakerDecision.responseRole === "char" ? "char-primary" : "narrator-primary",
         companionCards: resolution.updatedCompanions
           .filter((companion) => companion.isActive)
           .map((companion) => ({
-          id: companion.id,
-          name: companion.name,
-          personality: companion.personality,
-          class: companion.className
+            id: companion.id,
+            name: companion.name,
+            personality: companion.personality,
+            class: companion.className
+          })),
+        playerUtterance: intent.rawText ?? "",
+        resolvedMode: routeResult.resolvedMode,
+        inputMode,
+        memoryContext: {
+          essentials: memoryContext.essentials,
+          triggeredLore: memoryContext.triggeredLore,
+          rollingSummary: memoryContext.rollingSummary,
+          canonSlices: memoryContext.canonSlices.map((slice) => ({
+            id: slice.id,
+            title: slice.title,
+            content: slice.content
           }))
+        }
       });
 
       const narration = await narrate(narrationRequest);
@@ -502,9 +1081,37 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         resolvedResultJson: JSON.stringify(resolution.resolvedResult)
       });
 
+      await upsertRollingSummary({
+        campaignId: id,
+        turnNumber: nextTurnNumber,
+        playerInput: intent.rawText ?? effectiveIntent.actionType,
+        responseContent: narration,
+        existingSummary: rollingSummaryRow?.summaryText ?? null
+      });
+
+      await writeTurnTranscript({
+        campaignId: id,
+        turnNumber: nextTurnNumber,
+        actionType: effectiveIntent.actionType,
+        inputMode,
+        routeResult,
+        userContent: intent.rawText ?? effectiveIntent.rawText,
+        responseContent: narration,
+        responseRole: speakerDecision.responseRole,
+        responseSpeakerId: speakerDecision.responseSpeakerId,
+        memoryTrace: {
+          ...memoryContext.trace,
+          rollingSummaryTurn: rollingSummaryRow?.basedOnTurnNumber ?? null
+        }
+      });
+
       return reply.status(200).send({
         resolvedResult: resolution.resolvedResult,
-        narration
+        narration,
+        replyRole: speakerDecision.responseRole,
+        replySpeakerId: speakerDecision.responseSpeakerId,
+        routeResult,
+        inputMode
       });
     } catch (error) {
       request.log.error(error);
