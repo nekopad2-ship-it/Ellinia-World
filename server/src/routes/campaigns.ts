@@ -84,10 +84,12 @@ const characterCardParamSchema = z.object({
 const characterCardIdParamSchema = z.object({
   id: z.string().min(1)
 });
+const canonicalPortraitPathPattern = /^\/uploads\/portraits\/[A-Za-z0-9._-]+$/;
 
 type CharacterCardRow = {
   id: string;
   name: string;
+  libraryLabel: string | null;
   personality: string;
   description: string;
   scenario: string;
@@ -116,6 +118,7 @@ type PersonaRow = {
 const characterCardSelect = {
   id: characterCards.id,
   name: characterCards.name,
+  libraryLabel: characterCards.libraryLabel,
   personality: characterCards.personality,
   description: characterCards.description,
   scenario: characterCards.scenario,
@@ -145,6 +148,12 @@ function normalizeExampleMessages(value: string | null | undefined): string {
   return value ?? "";
 }
 
+function normalizeLibraryLabel(value: string | null | undefined): string | null {
+  if (value === undefined || value === null) return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 function toCharacterCardResponse(row: CharacterCardRow) {
   return {
     ...row,
@@ -158,6 +167,33 @@ function extensionFromMime(mimeType?: string | null): "jpg" | "png" | "webp" | n
   if (mimeType === "image/png") return "png";
   if (mimeType === "image/webp") return "webp";
   return null;
+}
+
+function validatePortraitPathInput(value: string | null | undefined): string | null {
+  if (value === undefined || value === null) return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return "portraitPath cannot be empty.";
+  }
+  if (trimmed.length > 255) {
+    return "portraitPath is too long.";
+  }
+  if (trimmed.startsWith("data:") || trimmed.includes("base64,")) {
+    return "Inline/base64 portrait payloads are not allowed. Upload using POST /character-cards/:id/portrait.";
+  }
+  if (!canonicalPortraitPathPattern.test(trimmed)) {
+    return "portraitPath must be a canonical upload reference (e.g. /uploads/portraits/character-<id>.png).";
+  }
+  return null;
+}
+
+function isPayloadTooLargeError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code;
+  return (
+    code === "FST_ERR_CTP_BODY_TOO_LARGE" ||
+    code === "FST_REQ_FILE_TOO_LARGE" ||
+    code === "FST_FILES_LIMIT"
+  );
 }
 
 function deriveStartingStats(primaryAttackStat: string): StartingStats {
@@ -403,6 +439,10 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
 
     try {
       const body = bodyResult.data;
+      const portraitPathError = validatePortraitPathInput(body.portraitPath);
+      if (portraitPathError) {
+        return reply.status(400).send({ error: portraitPathError });
+      }
 
       const [classRow] = await db
         .select({ id: classTemplates.id })
@@ -417,6 +457,7 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
       await db.insert(characterCards).values({
         id: cardId,
         name: body.name,
+        libraryLabel: normalizeLibraryLabel(body.libraryLabel),
         personality: body.personality,
         description: body.description,
         scenario: body.scenario,
@@ -459,10 +500,14 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
       return reply.status(400).send({ error: bodyResult.error.flatten() });
     }
 
-    const { id: cardId } = paramsResult.data;
-    const body = bodyResult.data;
+      const { id: cardId } = paramsResult.data;
+      const body = bodyResult.data;
+      const portraitPathError = validatePortraitPathInput(body.portraitPath);
+      if (portraitPathError) {
+        return reply.status(400).send({ error: portraitPathError });
+      }
 
-    try {
+      try {
       const [existingCard] = await db
         .select({
           id: characterCards.id,
@@ -488,6 +533,7 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
         .update(characterCards)
         .set({
           name: body.name,
+          libraryLabel: normalizeLibraryLabel(body.libraryLabel),
           personality: body.personality,
           description: body.description,
           scenario: body.scenario,
@@ -519,6 +565,68 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
 
   app.put("/character-cards/:id", updateCharacterCardHandler);
   app.put("/api/character-cards/:id", updateCharacterCardHandler);
+
+  const uploadCharacterCardPortraitHandler = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ) => {
+    const paramsResult = characterCardIdParamSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+
+    const { id: cardId } = paramsResult.data;
+
+    try {
+      const [existingCard] = await db
+        .select({ id: characterCards.id })
+        .from(characterCards)
+        .where(eq(characterCards.id, cardId))
+        .limit(1);
+      if (!existingCard) {
+        return reply.status(404).send({ error: "Character card not found." });
+      }
+
+      const file = await request.file();
+      if (!file) {
+        return reply.status(400).send({ error: "Missing portrait file." });
+      }
+      const ext = extensionFromMime(file.mimetype);
+      if (!ext) {
+        return reply.status(400).send({ error: "Only jpg, png, and webp are supported." });
+      }
+
+      const bytes = await file.toBuffer();
+      const uploadsDir = path.join(process.cwd(), "uploads", "portraits");
+      await mkdir(uploadsDir, { recursive: true });
+      const filename = `character-${cardId}.${ext}`;
+      const absolutePath = path.join(uploadsDir, filename);
+      const portraitPath = `/uploads/portraits/${filename}`;
+      await writeFile(absolutePath, bytes);
+
+      await db
+        .update(characterCards)
+        .set({
+          portraitPath,
+          updatedAt: sql`CURRENT_TIMESTAMP`
+        })
+        .where(eq(characterCards.id, cardId));
+
+      return reply.status(200).send({ portraitUrl: portraitPath });
+    } catch (error) {
+      if (isPayloadTooLargeError(error)) {
+        return reply.status(413).send({
+          code: "payload_too_large",
+          error: "Upload exceeds the 8MB limit."
+        });
+      }
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to upload character portrait." });
+    }
+  };
+
+  app.post("/character-cards/:id/portrait", uploadCharacterCardPortraitHandler);
+  app.post("/api/character-cards/:id/portrait", uploadCharacterCardPortraitHandler);
 
   app.delete("/character-cards/:cardId", async (request, reply) => {
     const paramsResult = characterCardParamSchema.safeParse(request.params);
@@ -700,6 +808,7 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
           personaId: campaigns.personaId,
           activePresetId: campaigns.activePresetId,
           characterName: characterCards.name,
+          characterLibraryLabel: characterCards.libraryLabel,
           personaName: personaProfiles.name,
           presetName: promptPresets.name
         })
@@ -1393,6 +1502,12 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
 
       return reply.status(200).send({ portraitUrl: portraitPath });
     } catch (error) {
+      if (isPayloadTooLargeError(error)) {
+        return reply.status(413).send({
+          code: "payload_too_large",
+          error: "Upload exceeds the 8MB limit."
+        });
+      }
       request.log.error(error);
       return reply.status(500).send({ error: "Failed to upload portrait." });
     }

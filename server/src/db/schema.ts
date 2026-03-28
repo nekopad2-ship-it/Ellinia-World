@@ -140,6 +140,7 @@ export const npcTemplates = sqliteTable("npc_templates", {
 export const characterCards = sqliteTable("character_cards", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
+  libraryLabel: text("library_label"),
   personality: text("personality").notNull(),
   description: text("description").notNull(),
   scenario: text("scenario").notNull(),

@@ -140,6 +140,7 @@ export type CharacterCardExampleMessage = z.infer<typeof characterCardExampleMes
 export const characterCardSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
+  libraryLabel: z.string().nullable(),
   personality: z.string().min(1),
   description: z.string().min(1),
   scenario: z.string().min(1),
@@ -239,6 +240,7 @@ export type ChatMessage = z.infer<typeof chatMessageSchema>;
 
 export const createCharacterCardBodySchema = z.object({
   name: z.string().min(1),
+  libraryLabel: z.string().trim().max(80).nullable().optional(),
   personality: z.string().min(1),
   description: z.string().min(1),
   scenario: z.string().min(1),

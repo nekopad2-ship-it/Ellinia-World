@@ -60,9 +60,15 @@ function defaultModelsEndpoint(providerType: ProviderFormState["providerType"]) 
   return "/v1/models";
 }
 
-export function SettingsScreen() {
+type SettingsScreenProps = {
+  embedded?: boolean;
+  initialTab?: "api-config" | "prompts";
+};
+
+export function SettingsScreen(props: SettingsScreenProps = {}) {
+  const { embedded = false, initialTab = "api-config" } = props;
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<"api-config" | "prompts">("api-config");
+  const [activeTab, setActiveTab] = useState<"api-config" | "prompts">(initialTab);
   const [newProvider, setNewProvider] = useState<ProviderFormState>(emptyProviderForm);
   const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
   const [editingProvider, setEditingProvider] = useState<ProviderFormState>(emptyProviderForm);
@@ -91,6 +97,10 @@ export function SettingsScreen() {
     queryKey: ["settings", "prompt-presets"],
     queryFn: getPromptPresets
   });
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   useEffect(() => {
     if (!settingsQuery.data) return;
@@ -239,22 +249,24 @@ export function SettingsScreen() {
   };
 
   return (
-    <main className="min-h-screen bg-[#06080d] px-6 py-8 text-[#f4efe5]">
-      <div className="mx-auto max-w-[1200px]">
-        <header className="mb-6 rounded-2xl border border-[#223044] bg-[#0e141f] px-6 py-5">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-[11px] uppercase tracking-[0.35em] text-[#a98d54]">System Config</p>
-              <h1 className="mt-2 font-serif text-3xl tracking-[0.08em] text-[#ecd8a0]">Settings</h1>
+    <main className={embedded ? "h-full text-[#f4efe5]" : "min-h-screen bg-[#06080d] px-6 py-8 text-[#f4efe5]"}>
+      <div className={embedded ? "" : "mx-auto max-w-[1200px]"}>
+        {!embedded ? (
+          <header className="mb-6 rounded-2xl border border-[#223044] bg-[#0e141f] px-6 py-5">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-[11px] uppercase tracking-[0.35em] text-[#a98d54]">System Config</p>
+                <h1 className="mt-2 font-serif text-3xl tracking-[0.08em] text-[#ecd8a0]">Settings</h1>
+              </div>
+              <a
+                href="/"
+                className="rounded-full border border-[#324158] bg-[#101722] px-4 py-2 text-sm text-[#c4cbd7] transition hover:border-[#705a2e] hover:text-[#f0e2bc]"
+              >
+                Back
+              </a>
             </div>
-            <a
-              href="/"
-              className="rounded-full border border-[#324158] bg-[#101722] px-4 py-2 text-sm text-[#c4cbd7] transition hover:border-[#705a2e] hover:text-[#f0e2bc]"
-            >
-              Back
-            </a>
-          </div>
-        </header>
+          </header>
+        ) : null}
 
         <div className="mb-4 flex gap-2">
           <button

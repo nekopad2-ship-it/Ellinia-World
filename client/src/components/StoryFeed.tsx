@@ -1,17 +1,12 @@
 import type { ChatMessageMetadata, WriterVariantGroup } from "@ellinia/shared";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
   branchConversation,
-  createCharacterCard,
-  deleteCharacterCard,
   editLastResponse,
   getCampaignState,
-  getCharacterCards,
-  getClasses,
   retryLastResponse,
-  selectResponseVariant,
-  updateCharacterCard
+  selectResponseVariant
 } from "./api";
 import { useGameStore } from "./gameStore";
 
@@ -92,14 +87,6 @@ function selectedVariantIndex(group: WriterVariantGroup): number {
   return index >= 0 ? index : group.variants.length - 1;
 }
 
-function toSafeString(value: unknown): string {
-  return String(value ?? "");
-}
-
-function normalizeExampleMessagesInput(value: unknown): string {
-  return toSafeString(value);
-}
-
 export function StoryFeed() {
   const queryClient = useQueryClient();
   const campaignId = useGameStore((state) => state.campaignId);
@@ -110,94 +97,17 @@ export function StoryFeed() {
   const isTurnProcessing = useGameStore((state) => state.isTurnProcessing);
   const streamingAssistantMessageId = useGameStore((state) => state.streamingAssistantMessageId);
   const isAwaitingNarrationToken = useGameStore((state) => state.isAwaitingNarrationToken);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
   const previousLengthRef = useRef(0);
-  const threadCharacter = campaignState?.characterCard ?? null;
-  const [isCreateCharacterModalOpen, setIsCreateCharacterModalOpen] = useState(false);
-  const [isEditCharacterModalOpen, setIsEditCharacterModalOpen] = useState(false);
-  const [createCharacterForm, setCreateCharacterForm] = useState({
-    name: "",
-    personality: "",
-    description: "",
-    scenario: "",
-    backstory: "",
-    classId: "",
-    first_message: "",
-    example_messages: ""
-  });
-  const [editingCharacterCardId, setEditingCharacterCardId] = useState<string | null>(null);
-  const [editCharacterForm, setEditCharacterForm] = useState({
-    name: "",
-    personality: "",
-    description: "",
-    scenario: "",
-    backstory: "",
-    classId: "",
-    first_message: "",
-    example_messages: ""
-  });
-  const [characterManagerError, setCharacterManagerError] = useState<string | null>(null);
-  const [writerControlError, setWriterControlError] = useState<string | null>(null);
-  const [editingUserMessageId, setEditingUserMessageId] = useState<string | null>(null);
-  const [editedUserContent, setEditedUserContent] = useState("");
 
-  const characterCardsQuery = useQuery({
-    queryKey: ["character-cards"],
-    queryFn: getCharacterCards,
-    enabled: Boolean(campaignId)
-  });
-  const classesQuery = useQuery({
-    queryKey: ["classes"],
-    queryFn: getClasses,
-    enabled: Boolean(campaignId)
-  });
-  const characterNameById = new Map(
-    (characterCardsQuery.data ?? []).map((card) => [card.id, card.name] as const)
-  );
-  const classNameById = new Map((classesQuery.data ?? []).map((classRow) => [classRow.id, classRow.name]));
+  const threadCharacter = campaignState?.characterCard ?? null;
   const companionNameByNpcId = new Map(
     (campaignState?.companionTemplates ?? []).map((companion) => [companion.id, companion.name] as const)
   );
-  const openCreateCharacterModal = () => {
-    setCharacterManagerError(null);
-    setCreateCharacterForm({
-      name: "",
-      personality: "",
-      description: "",
-      scenario: "",
-      backstory: "",
-      classId: "",
-      first_message: "",
-      example_messages: ""
-    });
-    setIsCreateCharacterModalOpen(true);
-  };
 
-  const closeCreateCharacterModal = () => {
-    setIsCreateCharacterModalOpen(false);
-  };
-
-  const openEditThreadCharacterModal = () => {
-    if (!threadCharacter) return;
-    setCharacterManagerError(null);
-    setEditingCharacterCardId(threadCharacter.id);
-    setEditCharacterForm({
-      name: toSafeString(threadCharacter.name),
-      personality: toSafeString(threadCharacter.personality),
-      description: toSafeString(threadCharacter.description),
-      scenario: toSafeString(threadCharacter.scenario),
-      backstory: toSafeString(threadCharacter.backstory),
-      classId: toSafeString(threadCharacter.classId),
-      first_message: toSafeString(threadCharacter.first_message),
-      example_messages: normalizeExampleMessagesInput(threadCharacter.example_messages)
-    });
-    setIsEditCharacterModalOpen(true);
-  };
-
-  const closeEditCharacterModal = () => {
-    setIsEditCharacterModalOpen(false);
-    setEditingCharacterCardId(null);
-  };
+  const [writerControlError, setWriterControlError] = useState<string | null>(null);
+  const [editingUserMessageId, setEditingUserMessageId] = useState<string | null>(null);
+  const [editedUserContent, setEditedUserContent] = useState("");
 
   const refreshCampaignState = async () => {
     if (!campaignId) return;
@@ -209,95 +119,6 @@ export function StoryFeed() {
     updateCampaignState(refreshedState);
   };
 
-  const createCharacterCardMutation = useMutation({
-    mutationFn: async () => {
-      const name = toSafeString(createCharacterForm.name).trim();
-      const personality = toSafeString(createCharacterForm.personality).trim();
-      const description = toSafeString(createCharacterForm.description).trim();
-      const scenario = toSafeString(createCharacterForm.scenario).trim();
-      const backstory = toSafeString(createCharacterForm.backstory).trim();
-      const classId = toSafeString(createCharacterForm.classId).trim();
-      if (!name) throw new Error("Name is required.");
-      if (!personality) throw new Error("Personality is required.");
-      if (!description) throw new Error("Description is required.");
-      if (!scenario) throw new Error("Scenario is required.");
-      if (!backstory) throw new Error("Backstory is required.");
-      if (!classId) throw new Error("Class is required.");
-
-      return createCharacterCard({
-        name,
-        personality,
-        description,
-        scenario,
-        backstory,
-        classId,
-        first_message: toSafeString(createCharacterForm.first_message),
-        example_messages: normalizeExampleMessagesInput(createCharacterForm.example_messages)
-      });
-    },
-    onSuccess: async () => {
-      setCharacterManagerError(null);
-      closeCreateCharacterModal();
-      await queryClient.invalidateQueries({ queryKey: ["character-cards"] });
-      await refreshCampaignState();
-    },
-    onError: (error) => {
-      setCharacterManagerError(error.message);
-    }
-  });
-  const deleteCharacterCardMutation = useMutation({
-    mutationFn: async (cardId: string) => deleteCharacterCard(cardId),
-    onSuccess: async (_, cardId) => {
-      setCharacterManagerError(null);
-      if (editingCharacterCardId === cardId) {
-        closeEditCharacterModal();
-      }
-      await queryClient.invalidateQueries({ queryKey: ["character-cards"] });
-      if (campaignId && threadCharacter?.id === cardId) {
-        await refreshCampaignState();
-      }
-    },
-    onError: (error) => {
-      setCharacterManagerError(error.message);
-    }
-  });
-  const updateCharacterCardMutation = useMutation({
-    mutationFn: async () => {
-      if (!editingCharacterCardId) throw new Error("No character card selected for editing.");
-      const name = toSafeString(editCharacterForm.name).trim();
-      const personality = toSafeString(editCharacterForm.personality).trim();
-      const description = toSafeString(editCharacterForm.description).trim();
-      const scenario = toSafeString(editCharacterForm.scenario).trim();
-      const backstory = toSafeString(editCharacterForm.backstory).trim();
-      const classId = toSafeString(editCharacterForm.classId).trim();
-      if (!name) throw new Error("name is required.");
-      if (!personality) throw new Error("personality is required.");
-      if (!description) throw new Error("description is required.");
-      if (!scenario) throw new Error("scenario is required.");
-      if (!backstory) throw new Error("backstory is required.");
-      if (!classId) throw new Error("classId is required.");
-
-      return updateCharacterCard(editingCharacterCardId, {
-        name,
-        personality,
-        description,
-        scenario,
-        backstory,
-        classId,
-        first_message: toSafeString(editCharacterForm.first_message),
-        example_messages: normalizeExampleMessagesInput(editCharacterForm.example_messages)
-      });
-    },
-    onSuccess: async () => {
-      setCharacterManagerError(null);
-      closeEditCharacterModal();
-      await queryClient.invalidateQueries({ queryKey: ["character-cards"] });
-      await refreshCampaignState();
-    },
-    onError: (error) => {
-      setCharacterManagerError(error.message);
-    }
-  });
   const retryMutation = useMutation({
     mutationFn: async () => {
       if (!campaignId) throw new Error("No campaign loaded.");
@@ -311,6 +132,7 @@ export function StoryFeed() {
       setWriterControlError(error.message);
     }
   });
+
   const editMutation = useMutation({
     mutationFn: async (nextContent: string) => {
       if (!campaignId) throw new Error("No campaign loaded.");
@@ -328,6 +150,7 @@ export function StoryFeed() {
       setWriterControlError(error.message);
     }
   });
+
   const selectVariantMutation = useMutation({
     mutationFn: async (variantId: string) => {
       if (!campaignId) throw new Error("No campaign loaded.");
@@ -341,6 +164,7 @@ export function StoryFeed() {
       setWriterControlError(error.message);
     }
   });
+
   const branchMutation = useMutation({
     mutationFn: async () => {
       if (!campaignId) throw new Error("No campaign loaded.");
@@ -350,380 +174,40 @@ export function StoryFeed() {
   });
 
   useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    const hadEntries = previousLengthRef.current;
-    if (transcriptEntries.length > hadEntries && hadEntries > 0) {
-      container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
-    } else {
-      container.scrollTop = container.scrollHeight;
-    }
-    previousLengthRef.current = transcriptEntries.length;
-  }, [transcriptEntries]);
+    const nextLength = transcriptEntries.length;
+    const prevLength = previousLengthRef.current;
+    const behavior: ScrollBehavior = nextLength > prevLength ? "smooth" : "auto";
+    endRef.current?.scrollIntoView({ behavior, block: "end" });
+    previousLengthRef.current = nextLength;
+  }, [transcriptEntries, isAwaitingNarrationToken]);
 
   const lastUserMessage = [...transcriptEntries].reverse().find((entry) => entry.role === "user") ?? null;
   const lastAssistantMessage =
     [...transcriptEntries].reverse().find((entry) => isAssistantRole(entry.role)) ?? null;
 
   return (
-    <section
-      ref={containerRef}
-      className={`ell-panel min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-6 ${isTurnProcessing ? "animate-pulse-soft" : ""}`}
-    >
-      <article className="mb-4 rounded-lg border border-[#2A3140] bg-[#11151D] p-3">
-        <p className="ell-kicker mb-2">CAMPAIGN CHARACTER</p>
-        <div className="flex items-center gap-3">
-          <div className="w-full max-w-[320px] rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-sm text-[#F2EEE6]">
-            {threadCharacter?.name ?? "No character selected"}
-          </div>
-          <p className="text-xs text-[#8E877B]">
-            {threadCharacter
-              ? "Current character for this thread (change from campaign settings/creation)."
-              : "This campaign is missing a character owner."}
-          </p>
-        </div>
-        {threadCharacter ? (
-          <p className="mt-2 text-xs italic text-[#C8C0B2]">{threadCharacter.personality}</p>
-        ) : null}
-        {characterCardsQuery.error ? (
-          <p className="mt-2 text-xs text-[#E2A8AD]">Could not load character cards.</p>
-        ) : null}
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={openCreateCharacterModal}
-            title="Create new character card"
-            className="flex h-7 w-7 items-center justify-center rounded border border-[#5A4A2A] bg-[#1A1F28] text-sm text-[#E3C98B] transition hover:brightness-110"
-          >
-            +
-          </button>
-          <span
-            className="inline-block"
-            title={threadCharacter ? "Edit thread character" : "Set a thread character to edit"}
-          >
-            <button
-              type="button"
-              onClick={openEditThreadCharacterModal}
-              disabled={!threadCharacter || updateCharacterCardMutation.isPending}
-              className="rounded border border-[#2A3B4A] bg-[#10202A] px-2 py-1 text-[10px] uppercase tracking-[0.1em] text-[#A9CCDD] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              Edit Thread Character
-            </button>
-          </span>
-        </div>
+    <section className={`ell-panel min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-6 ${isTurnProcessing ? "animate-pulse-soft" : ""}`}>
+      <div className="mb-3 flex items-center justify-end">
+        <button
+          type="button"
+          onClick={() => branchMutation.mutate()}
+          disabled={branchMutation.isPending}
+          className="rounded border border-[#2A3140] bg-[#141820] px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-[#C8C0B2] disabled:opacity-60"
+        >
+          Branch
+        </button>
+      </div>
 
-        <div className="mt-3 rounded border border-[#2A3140] bg-[#0F131A] p-3">
-          <p className="mb-2 text-[10px] uppercase tracking-[0.14em] text-[#8E877B]">
-            Existing Character Cards
-          </p>
-          <div className="space-y-2">
-            {(characterCardsQuery.data ?? []).map((card) => (
-              <div
-                key={card.id}
-                className="flex items-center justify-between gap-2 rounded border border-[#2A3140] bg-[#111722] px-2 py-1.5"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-xs text-[#F2EEE6]">{card.name}</p>
-                  <p className="text-[10px] text-[#8E877B]">
-                    {classNameById.get(card.classId) ?? card.classId}
-                    {threadCharacter?.id === card.id ? " (Current Character)" : ""}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const confirmed = window.confirm(
-                        threadCharacter?.id === card.id
-                          ? "Delete this character card? Linked campaigns must be reassigned first."
-                          : "Delete this character card?"
-                      );
-                      if (!confirmed) return;
-                      deleteCharacterCardMutation.mutate(card.id);
-                    }}
-                    disabled={deleteCharacterCardMutation.isPending}
-                    className="rounded border border-[#6A3340] bg-[#2B1316] px-2 py-1 text-[10px] uppercase tracking-[0.1em] text-[#E2A8AD] disabled:opacity-60"
-                  >
-                    Delete
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-          {characterManagerError ? (
-            <p className="mt-2 text-xs text-[#E2A8AD]">{characterManagerError}</p>
-          ) : null}
-        </div>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => branchMutation.mutate()}
-            disabled={branchMutation.isPending}
-            className="rounded border border-[#2A3140] bg-[#141820] px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-[#C8C0B2] disabled:opacity-60"
-          >
-            Branch
-          </button>
-        </div>
-        {writerControlError ? <p className="mt-2 text-xs text-[#E2A8AD]">{writerControlError}</p> : null}
-      </article>
-
-      {isCreateCharacterModalOpen ? (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 px-4 py-6">
-          <div className="w-full max-w-3xl rounded border border-[#2A3140] bg-[#0F131A] p-4 shadow-xl">
-            <div className="mb-3 flex items-center justify-between">
-              <p className="text-[10px] uppercase tracking-[0.14em] text-[#8E877B]">
-                Create Character Card
-              </p>
-              <button
-                type="button"
-                onClick={closeCreateCharacterModal}
-                disabled={createCharacterCardMutation.isPending}
-                className="rounded border border-[#2A3140] bg-[#141820] px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-[#C8C0B2] disabled:opacity-60"
-              >
-                Close
-              </button>
-            </div>
-            <div className="space-y-2">
-              <input
-                value={createCharacterForm.name}
-                onChange={(event) =>
-                  setCreateCharacterForm((prev) => ({ ...prev, name: event.target.value }))
-                }
-                placeholder="name"
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-xs text-[#F2EEE6]"
-              />
-              <select
-                value={createCharacterForm.classId}
-                onChange={(event) =>
-                  setCreateCharacterForm((prev) => ({ ...prev, classId: event.target.value }))
-                }
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-xs text-[#F2EEE6]"
-              >
-                <option value="">classId</option>
-                {(classesQuery.data ?? []).map((classRow) => (
-                  <option key={classRow.id} value={classRow.id}>
-                    {classRow.name}
-                  </option>
-                ))}
-              </select>
-              <textarea
-                value={createCharacterForm.personality}
-                onChange={(event) =>
-                  setCreateCharacterForm((prev) => ({ ...prev, personality: event.target.value }))
-                }
-                rows={3}
-                placeholder="personality"
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-xs text-[#F2EEE6]"
-              />
-              <textarea
-                value={createCharacterForm.description}
-                onChange={(event) =>
-                  setCreateCharacterForm((prev) => ({ ...prev, description: event.target.value }))
-                }
-                rows={3}
-                placeholder="description"
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-xs text-[#F2EEE6]"
-              />
-              <textarea
-                value={createCharacterForm.scenario}
-                onChange={(event) =>
-                  setCreateCharacterForm((prev) => ({ ...prev, scenario: event.target.value }))
-                }
-                rows={3}
-                placeholder="scenario"
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-xs text-[#F2EEE6]"
-              />
-              <textarea
-                value={createCharacterForm.backstory}
-                onChange={(event) =>
-                  setCreateCharacterForm((prev) => ({ ...prev, backstory: event.target.value }))
-                }
-                rows={3}
-                placeholder="backstory"
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-xs text-[#F2EEE6]"
-              />
-              <textarea
-                value={createCharacterForm.first_message}
-                onChange={(event) =>
-                  setCreateCharacterForm((prev) => ({ ...prev, first_message: event.target.value }))
-                }
-                rows={3}
-                placeholder="first_message"
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-xs text-[#F2EEE6]"
-              />
-              <textarea
-                value={createCharacterForm.example_messages}
-                onChange={(event) =>
-                  setCreateCharacterForm((prev) => ({
-                    ...prev,
-                    example_messages: event.target.value
-                  }))
-                }
-                rows={6}
-                placeholder="example_messages"
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 font-mono text-xs text-[#F2EEE6]"
-              />
-              <p className="text-[10px] text-[#8E877B]">
-                Use `role: content` per line. Example:
-              </p>
-              <p className="whitespace-pre-wrap text-[10px] text-[#8E877B]">
-                {`char: Hello, what brings you here?
-user: Just passing through.
-char: You'd best keep moving then.`}
-              </p>
-              <p className="text-[10px] text-[#8E877B]">
-                Lines without `role:` are saved as role `char`.
-              </p>
-              {characterManagerError ? (
-                <p className="text-xs text-[#E2A8AD]">{characterManagerError}</p>
-              ) : null}
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => createCharacterCardMutation.mutate()}
-                  disabled={createCharacterCardMutation.isPending}
-                  className="rounded border border-[#5A4A2A] bg-[#1A1F28] px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-[#E3C98B] disabled:opacity-60"
-                >
-                  {createCharacterCardMutation.isPending ? "Creating..." : "Create Character"}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {isEditCharacterModalOpen ? (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 px-4 py-6">
-          <div className="w-full max-w-3xl rounded border border-[#2A3140] bg-[#0F131A] p-4 shadow-xl">
-            <div className="mb-3 flex items-center justify-between">
-              <p className="text-[10px] uppercase tracking-[0.14em] text-[#8E877B]">
-                Edit Thread Character
-              </p>
-              <button
-                type="button"
-                onClick={closeEditCharacterModal}
-                disabled={updateCharacterCardMutation.isPending}
-                className="rounded border border-[#2A3140] bg-[#141820] px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-[#C8C0B2] disabled:opacity-60"
-              >
-                Close
-              </button>
-            </div>
-            <div className="space-y-2">
-              <input
-                value={editCharacterForm.name}
-                onChange={(event) =>
-                  setEditCharacterForm((prev) => ({ ...prev, name: event.target.value }))
-                }
-                placeholder="name"
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-xs text-[#F2EEE6]"
-              />
-              <select
-                value={editCharacterForm.classId}
-                onChange={(event) =>
-                  setEditCharacterForm((prev) => ({ ...prev, classId: event.target.value }))
-                }
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-xs text-[#F2EEE6]"
-              >
-                <option value="">classId</option>
-                {(classesQuery.data ?? []).map((classRow) => (
-                  <option key={classRow.id} value={classRow.id}>
-                    {classRow.name}
-                  </option>
-                ))}
-              </select>
-              <textarea
-                value={editCharacterForm.personality}
-                onChange={(event) =>
-                  setEditCharacterForm((prev) => ({ ...prev, personality: event.target.value }))
-                }
-                rows={3}
-                placeholder="personality"
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-xs text-[#F2EEE6]"
-              />
-              <textarea
-                value={editCharacterForm.description}
-                onChange={(event) =>
-                  setEditCharacterForm((prev) => ({ ...prev, description: event.target.value }))
-                }
-                rows={3}
-                placeholder="description"
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-xs text-[#F2EEE6]"
-              />
-              <textarea
-                value={editCharacterForm.scenario}
-                onChange={(event) =>
-                  setEditCharacterForm((prev) => ({ ...prev, scenario: event.target.value }))
-                }
-                rows={3}
-                placeholder="scenario"
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-xs text-[#F2EEE6]"
-              />
-              <textarea
-                value={editCharacterForm.backstory}
-                onChange={(event) =>
-                  setEditCharacterForm((prev) => ({ ...prev, backstory: event.target.value }))
-                }
-                rows={3}
-                placeholder="backstory"
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-xs text-[#F2EEE6]"
-              />
-              <textarea
-                value={editCharacterForm.first_message}
-                onChange={(event) =>
-                  setEditCharacterForm((prev) => ({ ...prev, first_message: event.target.value }))
-                }
-                rows={3}
-                placeholder="first_message"
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-xs text-[#F2EEE6]"
-              />
-              <textarea
-                value={editCharacterForm.example_messages}
-                onChange={(event) =>
-                  setEditCharacterForm((prev) => ({
-                    ...prev,
-                    example_messages: event.target.value
-                  }))
-                }
-                rows={6}
-                placeholder="example_messages"
-                className="w-full rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 font-mono text-xs text-[#F2EEE6]"
-              />
-              <p className="text-[10px] text-[#8E877B]">
-                Use `role: content` per line. Example:
-              </p>
-              <p className="whitespace-pre-wrap text-[10px] text-[#8E877B]">
-                {`char: Hello, what brings you here?
-user: Just passing through.
-char: You'd best keep moving then.`}
-              </p>
-              <p className="text-[10px] text-[#8E877B]">
-                Lines without `role:` are saved as role `char`.
-              </p>
-              {characterManagerError ? (
-                <p className="text-xs text-[#E2A8AD]">{characterManagerError}</p>
-              ) : null}
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => updateCharacterCardMutation.mutate()}
-                  disabled={updateCharacterCardMutation.isPending}
-                  className="rounded border border-[#5A4A2A] bg-[#1A1F28] px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-[#E3C98B] disabled:opacity-60"
-                >
-                  {updateCharacterCardMutation.isPending ? "Saving..." : "Save Edit"}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {writerControlError ? <p className="mb-3 text-xs text-[#E2A8AD]">{writerControlError}</p> : null}
 
       {isGameOver ? (
-        <article className="rounded-lg border border-[#8F232B] bg-[#2B1316]/60 p-4">
+        <article className="mb-3 rounded-lg border border-[#8F232B] bg-[#2B1316]/60 p-4">
           <p className="ell-title text-sm text-[#E2A8AD]">
             Your journey has ended. Load a campaign to continue.
           </p>
         </article>
       ) : null}
+
       {transcriptEntries.length === 0 ? (
         <article className="rounded-lg border border-[#2A3140] bg-[#141820] p-4">
           <p className="ell-title mb-2 text-sm">Welcome</p>
@@ -732,13 +216,14 @@ char: You'd best keep moving then.`}
           </p>
         </article>
       ) : null}
+
       <div className="space-y-3">
         {transcriptEntries.map((entry) => {
           const style = roleStyle(entry.role);
           const roleLabel =
             entry.role === "char"
               ? (entry.speakerId
-                  ? characterNameById.get(entry.speakerId) ?? companionNameByNpcId.get(entry.speakerId)
+                  ? companionNameByNpcId.get(entry.speakerId)
                   : undefined) ??
                 threadCharacter?.name ??
                 style.label
@@ -761,27 +246,15 @@ char: You'd best keep moving then.`}
             <div key={entry.id} className={`flex ${style.wrapper}`}>
               <article className={`w-full max-w-[85%] rounded-lg border p-3 ${style.border} ${style.bg}`}>
                 <div className="mb-1 flex items-center justify-between gap-3">
-                  <p className={`text-[10px] uppercase tracking-[0.16em] ${style.roleColor}`}>
-                    {roleLabel}
-                  </p>
-                  {entry.turnNumber !== null ? (
-                    <p className="text-[10px] text-[#6E7A8E]">Turn {entry.turnNumber}</p>
-                  ) : null}
+                  <p className={`text-[10px] uppercase tracking-[0.16em] ${style.roleColor}`}>{roleLabel}</p>
+                  {entry.turnNumber !== null ? <p className="text-[10px] text-[#6E7A8E]">Turn {entry.turnNumber}</p> : null}
                 </div>
+
                 {showTypingIndicator ? (
                   <div className="inline-flex items-center gap-1.5 py-1">
-                    <span
-                      className="h-1.5 w-1.5 rounded-full bg-[#8E877B] animate-pulse"
-                      style={{ animationDelay: "0ms" }}
-                    />
-                    <span
-                      className="h-1.5 w-1.5 rounded-full bg-[#8E877B] animate-pulse"
-                      style={{ animationDelay: "160ms" }}
-                    />
-                    <span
-                      className="h-1.5 w-1.5 rounded-full bg-[#8E877B] animate-pulse"
-                      style={{ animationDelay: "320ms" }}
-                    />
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#8E877B] animate-pulse" style={{ animationDelay: "0ms" }} />
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#8E877B] animate-pulse" style={{ animationDelay: "160ms" }} />
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#8E877B] animate-pulse" style={{ animationDelay: "320ms" }} />
                   </div>
                 ) : (
                   <p className={`text-sm whitespace-pre-wrap ${style.contentColor}`} style={{ lineHeight: 1.7 }}>
@@ -862,8 +335,7 @@ char: You'd best keep moving then.`}
                           <button
                             type="button"
                             onClick={() => {
-                              const prevIndex =
-                                (currentVariantIndex - 1 + variantCount) % variantCount;
+                              const prevIndex = (currentVariantIndex - 1 + variantCount) % variantCount;
                               const target = variantGroup.variants[prevIndex];
                               if (target) {
                                 selectVariantMutation.mutate(target.id);
@@ -901,6 +373,8 @@ char: You'd best keep moving then.`}
           );
         })}
       </div>
+
+      <div ref={endRef} />
     </section>
   );
 }

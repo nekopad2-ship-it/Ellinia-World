@@ -36,6 +36,13 @@
       "when": 1779990000000,
       "tag": "0004_character_thread_refactor",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1780600000000,
+      "tag": "0005_character_library_label",
+      "breakpoints": true
     }
   ]
 }

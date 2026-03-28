@@ -47,6 +47,15 @@ function normalizeCompanionReply(content: string, companionName: string): string
   return trimmed;
 }
 
+function isPayloadTooLargeError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code;
+  return (
+    code === "FST_ERR_CTP_BODY_TOO_LARGE" ||
+    code === "FST_REQ_FILE_TOO_LARGE" ||
+    code === "FST_FILES_LIMIT"
+  );
+}
+
 async function narrateCompanionTalk(input: {
   playerName: string;
   playerClass: string;
@@ -506,6 +515,12 @@ export const companionsRoute: FastifyPluginAsync = async (app) => {
 
       return reply.status(200).send({ portraitUrl: portraitPath });
     } catch (error) {
+      if (isPayloadTooLargeError(error)) {
+        return reply.status(413).send({
+          code: "payload_too_large",
+          error: "Upload exceeds the 8MB limit."
+        });
+      }
       request.log.error(error);
       return reply.status(500).send({ error: "Failed to upload companion portrait." });
     }

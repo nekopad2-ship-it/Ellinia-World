@@ -13,6 +13,7 @@ export type CampaignListItem = {
   personaId?: string | null;
   activePresetId?: string | null;
   characterName?: string | null;
+  characterLibraryLabel?: string | null;
   personaName?: string | null;
   presetName?: string | null;
 };
@@ -165,6 +166,7 @@ export type CampaignState = {
   characterCard?: {
     id: string;
     name: string;
+    libraryLabel: string | null;
     personality: string;
     description: string;
     scenario: string;
@@ -298,6 +300,7 @@ export type CampaignQuest = {
 export type CharacterCardRecord = {
   id: string;
   name: string;
+  libraryLabel: string | null;
   personality: string;
   description: string;
   scenario: string;
@@ -775,6 +778,7 @@ export function getCharacterCards() {
 
 export function createCharacterCard(body: {
   name: string;
+  libraryLabel?: string | null;
   personality: string;
   description: string;
   scenario: string;
@@ -795,6 +799,7 @@ export function updateCharacterCard(
   cardId: string,
   body: {
     name: string;
+    libraryLabel?: string | null;
     personality: string;
     description: string;
     scenario: string;
@@ -1125,6 +1130,15 @@ export function uploadPortrait(campaignId: string, file: File) {
   const formData = new FormData();
   formData.append("portrait", file);
   return fetchJson<{ portraitUrl: string }>(`/campaigns/${campaignId}/portrait`, {
+    method: "POST",
+    body: formData
+  });
+}
+
+export function uploadCharacterCardPortrait(cardId: string, file: File) {
+  const formData = new FormData();
+  formData.append("portrait", file);
+  return fetchJson<{ portraitUrl: string }>(`/character-cards/${cardId}/portrait`, {
     method: "POST",
     body: formData
   });
