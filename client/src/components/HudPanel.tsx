@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PlayerIntent } from "@ellinia/shared";
 import { CollapsibleSection } from "./CollapsibleSection";
-import { PersonaSidebarPanel } from "./PersonaSidebarPanel";
 import { CraftingModal } from "./CraftingModal";
 import {
   activateCompanion,
@@ -152,6 +151,7 @@ export function HudPanel() {
   const level = player?.level ?? 0;
   const xpCurrent = player?.xpCurrent ?? 0;
   const xpToNextLevel = player?.xpToNextLevel ?? 1;
+  const mesos = player?.mesos ?? 0;
 
   const itemTemplateMap = new Map(
     (itemTemplatesQuery.data ?? []).map((template) => [template.id, template])
@@ -172,7 +172,7 @@ export function HudPanel() {
   const selectedInventoryTemplate =
     inventoryRows.find((row) => row.id === selectedInventoryId)?.template ?? null;
 
-  const activeQuestRows = (campaignState?.questProgress ?? []).filter(
+  const activeQuestRows = (campaignState?.questRuns ?? campaignState?.questProgress ?? []).filter(
     (quest) => quest.status === "active"
   );
   const isInHenesysTown = scene?.locationId === "henesys-town";
@@ -192,7 +192,10 @@ export function HudPanel() {
   }));
   const classNameById = new Map((classesQuery.data ?? []).map((entry) => [entry.id, entry.name]));
   const companionStateByTemplate = new Map(
-    (campaignState?.companionState ?? []).map((row) => [row.npcTemplateId, row])
+    (campaignState?.companionStates ?? campaignState?.companionState ?? []).map((row) => [
+      row.npcTemplateId,
+      row
+    ])
   );
   const companionRows = (campaignState?.companionTemplates ?? []).map((template) => {
     const stateRow = companionStateByTemplate.get(template.id);
@@ -491,9 +494,14 @@ export function HudPanel() {
 
         <div className="mb-4 flex w-full items-center justify-between">
           <p className="text-sm text-[#C8C0B2]">{location}</p>
-          <span className="rounded border border-[#E3C98B] px-2 py-0.5 text-xs font-semibold text-[#E3C98B]">
-            AC {currentAc}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="rounded border border-[#5A4A2A] px-2 py-0.5 text-xs font-semibold text-[#E3C98B]">
+              {mesos} Mesos
+            </span>
+            <span className="rounded border border-[#E3C98B] px-2 py-0.5 text-xs font-semibold text-[#E3C98B]">
+              AC {currentAc}
+            </span>
+          </div>
         </div>
 
         <div className="w-full">
@@ -514,7 +522,6 @@ export function HudPanel() {
       </div>
 
       <div className="space-y-4">
-        <PersonaSidebarPanel />
         <CollapsibleSection
           title="Skills"
           isOpen={sections.skills}
@@ -667,7 +674,7 @@ export function HudPanel() {
           ) : (
             <div className="py-4 text-center">
               <div className="mb-1 text-2xl text-[#8E877B]">📜</div>
-              <p className="italic text-[#8E877B]">No active quests. Visit the Adventurer&apos;s Guild.</p>
+              <p className="italic text-[#8E877B]">No active quests. Visit Grand Hall in Henesys Market.</p>
             </div>
           )}
         </CollapsibleSection>

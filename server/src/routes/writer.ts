@@ -11,12 +11,12 @@ import {
 } from "@ellinia/shared";
 import { db } from "../db/client.js";
 import {
+  campaignCompanionStates,
   campaignMemorySummary,
   campaigns,
   characterCards,
   chatMessages,
   classTemplates,
-  companionState,
   locations,
   npcTemplates,
   personaProfiles,
@@ -274,20 +274,25 @@ async function regenerateExchangeResponse(args: {
 
   const companions = await db
     .select({
-      id: companionState.id,
-      npcTemplateId: companionState.npcTemplateId,
+      id: campaignCompanionStates.id,
+      npcTemplateId: campaignCompanionStates.npcTemplateId,
       name: npcTemplates.name,
       personality: npcTemplates.personality,
       className: classTemplates.name,
-      relationshipValue: companionState.relationshipValue,
-      isActive: companionState.isActive,
-      hpCurrent: companionState.hpCurrent,
-      hpMax: companionState.hpMax
+      relationshipValue: campaignCompanionStates.relationshipValue,
+      isActive: campaignCompanionStates.isActive,
+      hpCurrent: campaignCompanionStates.hpCurrent,
+      hpMax: campaignCompanionStates.hpMax
     })
-    .from(companionState)
-    .innerJoin(npcTemplates, eq(companionState.npcTemplateId, npcTemplates.id))
+    .from(campaignCompanionStates)
+    .innerJoin(npcTemplates, eq(campaignCompanionStates.npcTemplateId, npcTemplates.id))
     .innerJoin(classTemplates, eq(npcTemplates.classId, classTemplates.id))
-    .where(and(eq(companionState.campaignId, args.campaignId), eq(companionState.isActive, true)));
+    .where(
+      and(
+        eq(campaignCompanionStates.campaignId, args.campaignId),
+        eq(campaignCompanionStates.isActive, true)
+      )
+    );
 
   const recentTurns = await db
     .select({

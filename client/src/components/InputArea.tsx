@@ -68,10 +68,11 @@ const fallbackActionsByPhase: Record<
   ]
 };
 
-const travelLocations = [
-  { id: "henesys-town", label: "Henesys Town" },
-  { id: "adventurers-guild", label: "Adventurer's Guild" },
-  { id: "henesys-outskirts", label: "Henesys Outskirts" }
+const fallbackTravelLocations = [
+  { id: "loc-henesys-market", label: "Henesys Market" },
+  { id: "loc-henesys-forest-margin", label: "Henesys Forest Margin" },
+  { id: "loc-henesys-eastern-fields", label: "Henesys Eastern Fields" },
+  { id: "loc-ant-tunnel", label: "Ant Tunnel" }
 ] as const;
 
 type ActiveEnemy = {
@@ -136,6 +137,18 @@ export function InputArea() {
     !isSafeLocation &&
     Boolean(scene?.locationId) &&
     availableActions.some((action) => action.id === "attack");
+  const travelDestinations =
+    campaignState?.availableTravelDestinations && campaignState.availableTravelDestinations.length > 0
+      ? (() => {
+          const filtered = campaignState.availableTravelDestinations
+            .filter((entry) => entry.isAccessible !== false && !entry.isCurrent)
+            .map((entry) => ({
+              id: entry.id,
+              label: entry.name
+            }));
+          return filtered.length > 0 ? filtered : [...fallbackTravelLocations];
+        })()
+      : [...fallbackTravelLocations];
   const previousPhaseRef = useRef<string | null>(null);
   const [phaseTransitionKey, setPhaseTransitionKey] = useState(0);
 
@@ -368,14 +381,14 @@ export function InputArea() {
     });
   };
 
-  const onTravel = (locationId: string) => {
+  const onTravel = (locationId: string, locationLabel?: string) => {
     if (controlsDisabled) return;
     submitIntent({
       source: "button",
       actionType: "travel",
       targetId: locationId,
       itemId: null,
-      rawText: `Travel to ${locationId}`,
+      rawText: `Travel to ${locationLabel ?? locationId}`,
       inputMode: "act"
     });
   };
@@ -404,11 +417,11 @@ export function InputArea() {
         <div className="mb-3 rounded-lg border border-[#2A3140] bg-[#141820] p-3">
           <p className="ell-kicker mb-2">Travel</p>
           <div className="flex flex-wrap gap-2">
-            {travelLocations.map((location) => (
+            {travelDestinations.map((location) => (
               <button
                 key={location.id}
                 type="button"
-                onClick={() => onTravel(location.id)}
+                onClick={() => onTravel(location.id, location.label)}
                 disabled={
                   controlsDisabled || isTurnProcessing || inCombat
                 }

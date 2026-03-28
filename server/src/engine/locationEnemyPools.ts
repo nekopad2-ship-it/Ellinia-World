@@ -1,5 +1,9 @@
 export const locationEnemyPools: Record<string, string[]> = {
-  "henesys-outskirts": ["orange-mushroom", "pig", "ribbon-pig"]
+  "henesys-outskirts": ["orange-mushroom", "pig", "ribbon-pig"],
+  "loc-henesys-forest-margin": ["orange-mushroom", "pig"],
+  "loc-henesys-eastern-fields": ["pig", "ribbon-pig"],
+  "loc-nautilus-breakwater": ["blue-snail"],
+  "loc-perion-ridge": ["dark-stump"]
 };
 
 export function pickRandom<T>(items: T[], count: number): T[] {

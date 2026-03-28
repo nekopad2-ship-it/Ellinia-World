@@ -13,6 +13,7 @@ export type CampaignListItem = {
   personaId?: string | null;
   activePresetId?: string | null;
   characterName?: string | null;
+  characterLibraryLabel?: string | null;
   personaName?: string | null;
   presetName?: string | null;
 };
@@ -108,6 +109,7 @@ export type CampaignState = {
     xpCurrent: number;
     xpToNextLevel: number;
     currentLocationId: string;
+    mesos: number;
   } | null;
   inventoryItems: Array<{
     id: string;
@@ -120,13 +122,28 @@ export type CampaignState = {
     skillTemplateId: string;
     cooldownRemaining: number;
   }>;
-  questProgress: Array<{
+  questProgress?: Array<{
     id: string;
+    questRunId?: string;
+    runIndex?: number;
     questTemplateId: string;
     status: "active" | "completed" | "failed";
     progressJson: string;
   }>;
-  companionState: Array<{
+  questRuns?: CampaignQuest[];
+  companionStates?: Array<{
+    id: string;
+    npcTemplateId: string;
+    isActive: boolean;
+    hpCurrent: number;
+    hpMax: number;
+    portraitPath?: string | null;
+    relationshipValue: number;
+    npcName: string;
+    npcPersonality: string;
+    classId: string;
+  }>;
+  companionState?: Array<{
     id: string;
     npcTemplateId: string;
     isActive: boolean;
@@ -140,12 +157,38 @@ export type CampaignState = {
   }>;
   companionTemplates: Array<{
     id: string;
+    companionTemplateId?: string;
     name: string;
     description: string;
     personality: string;
     classId: string;
     hp: number;
     ac: number;
+  }>;
+  followerAssignments?: Array<{
+    id: string;
+    campaignId: string;
+    followerTemplateId: string;
+    npcTemplateId: string | null;
+    assignmentStatus: "offered" | "assigned" | "active" | "completed" | "dismissed" | "expired";
+    assignedAt: string | null;
+    releasedAt: string | null;
+    expiresAt: string | null;
+    name: string;
+    followerType: "temporary_contract" | "story_milestone" | "guest_party" | "escort";
+  }>;
+  availableTravelDestinations?: Array<{
+    id: string;
+    name: string;
+    locationType: string;
+    isCurrent: boolean;
+    unlockStatus?: "current" | "default" | "discovered" | "unlocked" | "locked";
+    isAccessible?: boolean;
+    facilities: Array<{
+      id: string;
+      name: string;
+      facilityType: string;
+    }>;
   }>;
   sceneState: {
     id: string;
@@ -165,6 +208,7 @@ export type CampaignState = {
   characterCard?: {
     id: string;
     name: string;
+    libraryLabel: string | null;
     personality: string;
     description: string;
     scenario: string;
@@ -279,25 +323,52 @@ export type QuestTemplate = {
   id: string;
   name: string;
   description: string;
-  questType: "kill" | "delivery" | "escort";
+  questType:
+    | "kill"
+    | "delivery"
+    | "escort"
+    | "investigation"
+    | "dungeon_clear"
+    | "festival_escort"
+    | "rift_response"
+    | "travel"
+    | "interaction"
+    | "hybrid";
+  questKind?:
+    | "combat"
+    | "delivery"
+    | "escort"
+    | "investigation"
+    | "dungeon"
+    | "festival"
+    | "rift_response"
+    | "travel"
+    | "interaction"
+    | "hybrid";
+  isRepeatable?: boolean;
   objectiveJson: string;
   xpReward: number;
+  rewardMesos?: number;
 };
 
 export type CampaignQuest = {
   id: string;
+  questRunId: string;
+  runIndex: number;
   campaignId: string;
   questTemplateId: string;
   status: "active" | "completed" | "failed";
   progressJson: string;
   createdAt: string;
   updatedAt: string;
+  rewardState?: "none" | "pending" | "available" | "claimed";
   template: QuestTemplate;
 };
 
 export type CharacterCardRecord = {
   id: string;
   name: string;
+  libraryLabel: string | null;
   personality: string;
   description: string;
   scenario: string;
@@ -775,6 +846,7 @@ export function getCharacterCards() {
 
 export function createCharacterCard(body: {
   name: string;
+  libraryLabel?: string | null;
   personality: string;
   description: string;
   scenario: string;
@@ -795,6 +867,7 @@ export function updateCharacterCard(
   cardId: string,
   body: {
     name: string;
+    libraryLabel?: string | null;
     personality: string;
     description: string;
     scenario: string;
@@ -926,6 +999,8 @@ export function getCampaignQuests(campaignId: string) {
 export function acceptQuest(campaignId: string, questId: string) {
   return fetchJson<{
     id: string;
+    questRunId: string;
+    runIndex: number;
     campaignId: string;
     questTemplateId: string;
     status: "active" | "completed" | "failed";
@@ -1125,6 +1200,15 @@ export function uploadPortrait(campaignId: string, file: File) {
   const formData = new FormData();
   formData.append("portrait", file);
   return fetchJson<{ portraitUrl: string }>(`/campaigns/${campaignId}/portrait`, {
+    method: "POST",
+    body: formData
+  });
+}
+
+export function uploadCharacterCardPortrait(cardId: string, file: File) {
+  const formData = new FormData();
+  formData.append("portrait", file);
+  return fetchJson<{ portraitUrl: string }>(`/character-cards/${cardId}/portrait`, {
     method: "POST",
     body: formData
   });

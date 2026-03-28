@@ -3,15 +3,30 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { acceptQuest, getCampaignQuests, getCampaignState, getQuestTemplates } from "./api";
 import { useGameStore } from "./gameStore";
 
-function questProgressText(progressJson: string, questType: "kill" | "delivery" | "escort"): string {
+function questProgressText(
+  progressJson: string,
+  questType:
+    | "kill"
+    | "delivery"
+    | "escort"
+    | "investigation"
+    | "dungeon_clear"
+    | "festival_escort"
+    | "rift_response"
+    | "travel"
+    | "interaction"
+    | "hybrid"
+): string {
   const progress = (() => {
     try {
       return JSON.parse(progressJson) as {
         killed?: number;
-        required?: number;
-        delivered?: boolean;
-        escorted?: boolean;
-      };
+      required?: number;
+      delivered?: boolean;
+      escorted?: boolean;
+      completed?: boolean;
+      progressCount?: number;
+    };
     } catch {
       return {};
     }
@@ -23,7 +38,14 @@ function questProgressText(progressJson: string, questType: "kill" | "delivery" 
   if (questType === "delivery") {
     return progress.delivered ? "Delivered" : "Pending";
   }
-  return progress.escorted ? "Escorted" : "Pending";
+  if (questType === "escort" || questType === "festival_escort") {
+    return progress.escorted ? "Escorted" : "Pending";
+  }
+  if (progress.completed) return "Complete";
+  if (typeof progress.required === "number") {
+    return `${progress.killed ?? progress.progressCount ?? 0} / ${progress.required}`;
+  }
+  return "In progress";
 }
 
 export function QuestBoard({
@@ -51,8 +73,17 @@ export function QuestBoard({
   const acceptedTemplateIds = new Set(
     (campaignQuestsQuery.data ?? []).map((entry) => entry.questTemplateId)
   );
+  const activeTemplateIds = new Set(
+    (campaignQuestsQuery.data ?? [])
+      .filter((entry) => entry.status === "active")
+      .map((entry) => entry.questTemplateId)
+  );
   const availableQuests = useMemo(
-    () => (templatesQuery.data ?? []).filter((quest) => !acceptedTemplateIds.has(quest.id)),
+    () =>
+      (templatesQuery.data ?? []).filter((quest) => {
+        if (quest.isRepeatable) return !activeTemplateIds.has(quest.id);
+        return !acceptedTemplateIds.has(quest.id);
+      }),
     [templatesQuery.data, campaignQuestsQuery.data]
   );
   const activeQuests = (campaignQuestsQuery.data ?? []).filter((quest) => quest.status === "active");
@@ -97,6 +128,9 @@ export function QuestBoard({
                   <p className="font-medium text-[#F2EEE6]">{quest.name}</p>
                   <p className="text-sm text-[#C8C0B2]">{quest.description}</p>
                   <p className="mt-1 text-xs text-[#E3C98B]">XP Reward: {quest.xpReward}</p>
+                  <p className="mt-1 text-xs text-[#E3C98B]">
+                    Mesos Reward: {quest.rewardMesos ?? 0}
+                  </p>
                   <button
                     type="button"
                     onClick={() => acceptMutation.mutate(quest.id)}

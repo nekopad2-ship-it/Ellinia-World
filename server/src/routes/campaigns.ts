@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
@@ -12,26 +12,40 @@ import {
 } from "@ellinia/shared";
 import { db } from "../db/client.js";
 import {
+  campaignCompanionStates,
   campaignActiveCharacter,
+  campaignFollowerAssignments,
+  campaignLocationUnlocks,
   campaignMemorySummary,
+  campaignQuestStates,
+  campaignQuestStepStates,
+  campaignWorldEvents,
   campaigns,
   characterCards,
   chatMessages,
   classTemplates,
   companionState,
+  companionTemplates as canonicalCompanionTemplates,
+  followerTemplates,
   inventoryItems,
   itemTemplates,
+  locationConnections,
+  locationAccessRules,
+  locationFacilities,
   locations,
   npcTemplates,
   personaProfiles,
   playerState,
   questProgress,
+  questRuns,
   promptPresets,
   recipeTemplates,
   sceneState,
   turnHistory,
-  unlockedSkills
+  unlockedSkills,
+  worldLocations
 } from "../db/schema.js";
+import { listCampaignQuestRuns } from "../runtime/questRuntime.js";
 import {
   buildAvailableActions,
   derivePhase,
@@ -84,10 +98,12 @@ const characterCardParamSchema = z.object({
 const characterCardIdParamSchema = z.object({
   id: z.string().min(1)
 });
+const canonicalPortraitPathPattern = /^\/uploads\/portraits\/[A-Za-z0-9._-]+$/;
 
 type CharacterCardRow = {
   id: string;
   name: string;
+  libraryLabel: string | null;
   personality: string;
   description: string;
   scenario: string;
@@ -116,6 +132,7 @@ type PersonaRow = {
 const characterCardSelect = {
   id: characterCards.id,
   name: characterCards.name,
+  libraryLabel: characterCards.libraryLabel,
   personality: characterCards.personality,
   description: characterCards.description,
   scenario: characterCards.scenario,
@@ -145,6 +162,12 @@ function normalizeExampleMessages(value: string | null | undefined): string {
   return value ?? "";
 }
 
+function normalizeLibraryLabel(value: string | null | undefined): string | null {
+  if (value === undefined || value === null) return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 function toCharacterCardResponse(row: CharacterCardRow) {
   return {
     ...row,
@@ -158,6 +181,33 @@ function extensionFromMime(mimeType?: string | null): "jpg" | "png" | "webp" | n
   if (mimeType === "image/png") return "png";
   if (mimeType === "image/webp") return "webp";
   return null;
+}
+
+function validatePortraitPathInput(value: string | null | undefined): string | null {
+  if (value === undefined || value === null) return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return "portraitPath cannot be empty.";
+  }
+  if (trimmed.length > 255) {
+    return "portraitPath is too long.";
+  }
+  if (trimmed.startsWith("data:") || trimmed.includes("base64,")) {
+    return "Inline/base64 portrait payloads are not allowed. Upload using POST /character-cards/:id/portrait.";
+  }
+  if (!canonicalPortraitPathPattern.test(trimmed)) {
+    return "portraitPath must be a canonical upload reference (e.g. /uploads/portraits/character-<id>.png).";
+  }
+  return null;
+}
+
+function isPayloadTooLargeError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code;
+  return (
+    code === "FST_ERR_CTP_BODY_TOO_LARGE" ||
+    code === "FST_REQ_FILE_TOO_LARGE" ||
+    code === "FST_FILES_LIMIT"
+  );
 }
 
 function deriveStartingStats(primaryAttackStat: string): StartingStats {
@@ -183,6 +233,55 @@ function parseCraftingStations(value: string | null | undefined): string[] {
   } catch {
     return [];
   }
+}
+
+function parseAccessRuleConfig(value: string | null | undefined): { minLevel?: number } {
+  if (!value) return {};
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const record = parsed as Record<string, unknown>;
+    const minLevel =
+      typeof record.minLevel === "number"
+        ? Math.max(1, Math.floor(record.minLevel))
+        : undefined;
+    return { minLevel };
+  } catch {
+    return {};
+  }
+}
+
+function isMissingTableError(error: unknown, tableName: string): boolean {
+  const message = (error as { message?: string })?.message ?? "";
+  const causeMessage = (error as { cause?: { message?: string } })?.cause?.message ?? "";
+  return (
+    message.includes(`no such table: ${tableName}`) ||
+    causeMessage.includes(`no such table: ${tableName}`)
+  );
+}
+
+const warnedMissingTables = new Set<string>();
+
+function isMissingAnyTableError(error: unknown, tableNames: string[]): boolean {
+  return tableNames.some((tableName) => isMissingTableError(error, tableName));
+}
+
+function logMissingTableFallbackOnce(args: {
+  app: { log: { warn: (...messages: unknown[]) => void } };
+  key: string;
+  error: unknown;
+  message: string;
+}) {
+  if (warnedMissingTables.has(args.key)) return;
+  warnedMissingTables.add(args.key);
+  args.app.log.warn(
+    {
+      cause:
+        (args.error as { cause?: { message?: string } })?.cause?.message ??
+        (args.error as { message?: string })?.message
+    },
+    args.message
+  );
 }
 
 export const campaignsRoute: FastifyPluginAsync = async (app) => {
@@ -240,13 +339,14 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
       const starterLocation = await db
         .select()
         .from(locations)
-        .where(eq(locations.id, "henesys-town"))
+        .where(or(eq(locations.id, "loc-henesys-market"), eq(locations.id, "henesys-town")))
+        .orderBy(sql`CASE WHEN ${locations.id} = 'loc-henesys-market' THEN 0 ELSE 1 END`)
         .limit(1);
 
       if (!starterLocation[0]) {
         return reply
           .status(404)
-          .send({ error: "Starter location henesys-town not found." });
+          .send({ error: "Starter location loc-henesys-market not found." });
       }
 
       const campaignId = crypto.randomUUID();
@@ -327,6 +427,7 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
           wisdom: stats.wisdom,
           charisma: stats.charisma,
           currentLocationId: starterLocation[0].id,
+          mesos: 0,
           gold: 0
         });
 
@@ -403,6 +504,10 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
 
     try {
       const body = bodyResult.data;
+      const portraitPathError = validatePortraitPathInput(body.portraitPath);
+      if (portraitPathError) {
+        return reply.status(400).send({ error: portraitPathError });
+      }
 
       const [classRow] = await db
         .select({ id: classTemplates.id })
@@ -417,6 +522,7 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
       await db.insert(characterCards).values({
         id: cardId,
         name: body.name,
+        libraryLabel: normalizeLibraryLabel(body.libraryLabel),
         personality: body.personality,
         description: body.description,
         scenario: body.scenario,
@@ -459,10 +565,14 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
       return reply.status(400).send({ error: bodyResult.error.flatten() });
     }
 
-    const { id: cardId } = paramsResult.data;
-    const body = bodyResult.data;
+      const { id: cardId } = paramsResult.data;
+      const body = bodyResult.data;
+      const portraitPathError = validatePortraitPathInput(body.portraitPath);
+      if (portraitPathError) {
+        return reply.status(400).send({ error: portraitPathError });
+      }
 
-    try {
+      try {
       const [existingCard] = await db
         .select({
           id: characterCards.id,
@@ -488,6 +598,7 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
         .update(characterCards)
         .set({
           name: body.name,
+          libraryLabel: normalizeLibraryLabel(body.libraryLabel),
           personality: body.personality,
           description: body.description,
           scenario: body.scenario,
@@ -519,6 +630,68 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
 
   app.put("/character-cards/:id", updateCharacterCardHandler);
   app.put("/api/character-cards/:id", updateCharacterCardHandler);
+
+  const uploadCharacterCardPortraitHandler = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ) => {
+    const paramsResult = characterCardIdParamSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+
+    const { id: cardId } = paramsResult.data;
+
+    try {
+      const [existingCard] = await db
+        .select({ id: characterCards.id })
+        .from(characterCards)
+        .where(eq(characterCards.id, cardId))
+        .limit(1);
+      if (!existingCard) {
+        return reply.status(404).send({ error: "Character card not found." });
+      }
+
+      const file = await request.file();
+      if (!file) {
+        return reply.status(400).send({ error: "Missing portrait file." });
+      }
+      const ext = extensionFromMime(file.mimetype);
+      if (!ext) {
+        return reply.status(400).send({ error: "Only jpg, png, and webp are supported." });
+      }
+
+      const bytes = await file.toBuffer();
+      const uploadsDir = path.join(process.cwd(), "uploads", "portraits");
+      await mkdir(uploadsDir, { recursive: true });
+      const filename = `character-${cardId}.${ext}`;
+      const absolutePath = path.join(uploadsDir, filename);
+      const portraitPath = `/uploads/portraits/${filename}`;
+      await writeFile(absolutePath, bytes);
+
+      await db
+        .update(characterCards)
+        .set({
+          portraitPath,
+          updatedAt: sql`CURRENT_TIMESTAMP`
+        })
+        .where(eq(characterCards.id, cardId));
+
+      return reply.status(200).send({ portraitUrl: portraitPath });
+    } catch (error) {
+      if (isPayloadTooLargeError(error)) {
+        return reply.status(413).send({
+          code: "payload_too_large",
+          error: "Upload exceeds the 8MB limit."
+        });
+      }
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to upload character portrait." });
+    }
+  };
+
+  app.post("/character-cards/:id/portrait", uploadCharacterCardPortraitHandler);
+  app.post("/api/character-cards/:id/portrait", uploadCharacterCardPortraitHandler);
 
   app.delete("/character-cards/:cardId", async (request, reply) => {
     const paramsResult = characterCardParamSchema.safeParse(request.params);
@@ -687,30 +860,93 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
 
   app.get("/campaigns", async (_, reply) => {
     try {
-      const list = await db
-        .select({
-          id: campaigns.id,
-          name: campaigns.name,
-          createdAt: campaigns.createdAt,
-          updatedAt: campaigns.updatedAt,
-          starred: sql<boolean>`coalesce(${campaigns.starred}, 0)`,
-          level: playerState.level,
-          locationName: locations.name,
-          characterCardId: campaigns.characterCardId,
-          personaId: campaigns.personaId,
-          activePresetId: campaigns.activePresetId,
-          characterName: characterCards.name,
-          personaName: personaProfiles.name,
-          presetName: promptPresets.name
-        })
-        .from(campaigns)
-        .leftJoin(playerState, eq(playerState.campaignId, campaigns.id))
-        .leftJoin(sceneState, eq(sceneState.campaignId, campaigns.id))
-        .leftJoin(locations, eq(locations.id, sceneState.locationId))
-        .leftJoin(characterCards, eq(characterCards.id, campaigns.characterCardId))
-        .leftJoin(personaProfiles, eq(personaProfiles.id, campaigns.personaId))
-        .leftJoin(promptPresets, eq(promptPresets.id, campaigns.activePresetId))
-        .orderBy(desc(campaigns.starred), desc(campaigns.createdAt));
+      let list: Array<{
+        id: string;
+        name: string;
+        createdAt: string;
+        updatedAt: string;
+        starred: boolean;
+        level: number | null;
+        locationName: string | null;
+        characterCardId: string | null;
+        personaId: string | null;
+        activePresetId: string | null;
+        characterName: string | null;
+        characterLibraryLabel: string | null;
+        personaName: string | null;
+        presetName: string | null;
+      }> = [];
+
+      try {
+        list = await db
+          .select({
+            id: campaigns.id,
+            name: campaigns.name,
+            createdAt: campaigns.createdAt,
+            updatedAt: campaigns.updatedAt,
+            starred: sql<boolean>`coalesce(${campaigns.starred}, 0)`,
+            level: playerState.level,
+            locationName: sql<string | null>`coalesce(${worldLocations.name}, ${locations.name})`,
+            characterCardId: campaigns.characterCardId,
+            personaId: campaigns.personaId,
+            activePresetId: campaigns.activePresetId,
+            characterName: characterCards.name,
+            characterLibraryLabel: characterCards.libraryLabel,
+            personaName: personaProfiles.name,
+            presetName: promptPresets.name
+          })
+          .from(campaigns)
+          .leftJoin(playerState, eq(playerState.campaignId, campaigns.id))
+          .leftJoin(sceneState, eq(sceneState.campaignId, campaigns.id))
+          .leftJoin(worldLocations, eq(worldLocations.id, sceneState.locationId))
+          .leftJoin(locations, eq(locations.id, sceneState.locationId))
+          .leftJoin(characterCards, eq(characterCards.id, campaigns.characterCardId))
+          .leftJoin(personaProfiles, eq(personaProfiles.id, campaigns.personaId))
+          .leftJoin(promptPresets, eq(promptPresets.id, campaigns.activePresetId))
+          .orderBy(desc(campaigns.starred), desc(campaigns.createdAt));
+      } catch (error) {
+        if (!isMissingTableError(error, "world_locations")) {
+          throw error;
+        }
+
+        if (!warnedMissingTables.has("world_locations")) {
+          warnedMissingTables.add("world_locations");
+          app.log.warn(
+            {
+              cause:
+                (error as { cause?: { message?: string } })?.cause?.message ??
+                (error as { message?: string })?.message
+            },
+            "world_locations table missing for /campaigns; falling back to legacy location query."
+          );
+        }
+
+        list = await db
+          .select({
+            id: campaigns.id,
+            name: campaigns.name,
+            createdAt: campaigns.createdAt,
+            updatedAt: campaigns.updatedAt,
+            starred: sql<boolean>`coalesce(${campaigns.starred}, 0)`,
+            level: playerState.level,
+            locationName: locations.name,
+            characterCardId: campaigns.characterCardId,
+            personaId: campaigns.personaId,
+            activePresetId: campaigns.activePresetId,
+            characterName: characterCards.name,
+            characterLibraryLabel: characterCards.libraryLabel,
+            personaName: personaProfiles.name,
+            presetName: promptPresets.name
+          })
+          .from(campaigns)
+          .leftJoin(playerState, eq(playerState.campaignId, campaigns.id))
+          .leftJoin(sceneState, eq(sceneState.campaignId, campaigns.id))
+          .leftJoin(locations, eq(locations.id, sceneState.locationId))
+          .leftJoin(characterCards, eq(characterCards.id, campaigns.characterCardId))
+          .leftJoin(personaProfiles, eq(personaProfiles.id, campaigns.personaId))
+          .leftJoin(promptPresets, eq(promptPresets.id, campaigns.activePresetId))
+          .orderBy(desc(campaigns.starred), desc(campaigns.createdAt));
+      }
 
       return reply.status(200).send(list);
     } catch (error) {
@@ -745,6 +981,7 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
         quests,
         companions,
         companionTemplates,
+        followerAssignments,
         scene,
         turns,
         campaignCharacterRow,
@@ -759,27 +996,78 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
           .limit(1),
         db.select().from(inventoryItems).where(eq(inventoryItems.campaignId, id)),
         db.select().from(unlockedSkills).where(eq(unlockedSkills.campaignId, id)),
-        db.select().from(questProgress).where(eq(questProgress.campaignId, id)),
+        listCampaignQuestRuns(db, id).catch((error) => {
+          if (
+            !isMissingAnyTableError(error, [
+              "quest_runs",
+              "campaign_quest_states",
+              "campaign_quest_step_states",
+              "quest_objective_steps"
+            ])
+          ) {
+            throw error;
+          }
+          logMissingTableFallbackOnce({
+            app,
+            key: "campaign-detail-quest-runs",
+            error,
+            message:
+              "Canonical quest runtime tables missing for /campaigns/:id; returning empty questRuns."
+          });
+          return [];
+        }),
         db
           .select({
-            id: companionState.id,
-            campaignId: companionState.campaignId,
-            npcTemplateId: companionState.npcTemplateId,
-            isActive: companionState.isActive,
-            hpCurrent: companionState.hpCurrent,
-            hpMax: companionState.hpMax,
-            portraitPath: companionState.portraitPath,
-            relationshipValue: companionState.relationshipValue,
+            id: campaignCompanionStates.id,
+            campaignId: campaignCompanionStates.campaignId,
+            companionTemplateId: campaignCompanionStates.companionTemplateId,
+            npcTemplateId: campaignCompanionStates.npcTemplateId,
+            isActive: campaignCompanionStates.isActive,
+            hpCurrent: campaignCompanionStates.hpCurrent,
+            hpMax: campaignCompanionStates.hpMax,
+            portraitPath: campaignCompanionStates.portraitPath,
+            relationshipValue: campaignCompanionStates.relationshipValue,
             npcName: npcTemplates.name,
             npcPersonality: npcTemplates.personality,
             classId: npcTemplates.classId
           })
-          .from(companionState)
-          .innerJoin(npcTemplates, eq(companionState.npcTemplateId, npcTemplates.id))
-          .where(eq(companionState.campaignId, id)),
+          .from(campaignCompanionStates)
+          .innerJoin(npcTemplates, eq(campaignCompanionStates.npcTemplateId, npcTemplates.id))
+          .where(eq(campaignCompanionStates.campaignId, id))
+          .catch((error) => {
+            if (!isMissingTableError(error, "campaign_companion_states")) {
+              throw error;
+            }
+            logMissingTableFallbackOnce({
+              app,
+              key: "campaign-detail-companions",
+              error,
+              message:
+                "campaign_companion_states missing for /campaigns/:id; falling back to legacy companion_state."
+            });
+            return db
+              .select({
+                id: companionState.id,
+                campaignId: companionState.campaignId,
+                companionTemplateId: sql<string | null>`NULL`,
+                npcTemplateId: companionState.npcTemplateId,
+                isActive: companionState.isActive,
+                hpCurrent: companionState.hpCurrent,
+                hpMax: companionState.hpMax,
+                portraitPath: companionState.portraitPath,
+                relationshipValue: companionState.relationshipValue,
+                npcName: npcTemplates.name,
+                npcPersonality: npcTemplates.personality,
+                classId: npcTemplates.classId
+              })
+              .from(companionState)
+              .innerJoin(npcTemplates, eq(companionState.npcTemplateId, npcTemplates.id))
+              .where(eq(companionState.campaignId, id));
+          }),
         db
           .select({
             id: npcTemplates.id,
+            companionTemplateId: canonicalCompanionTemplates.id,
             name: npcTemplates.name,
             description: npcTemplates.description,
             personality: npcTemplates.personality,
@@ -787,8 +1075,70 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
             hp: npcTemplates.hp,
             ac: npcTemplates.ac
           })
-          .from(npcTemplates)
-          .where(eq(npcTemplates.isCompanion, true)),
+          .from(canonicalCompanionTemplates)
+          .innerJoin(npcTemplates, eq(canonicalCompanionTemplates.npcTemplateId, npcTemplates.id))
+          .catch((error) => {
+            if (!isMissingTableError(error, "companion_templates")) {
+              throw error;
+            }
+            logMissingTableFallbackOnce({
+              app,
+              key: "campaign-detail-companion-templates",
+              error,
+              message:
+                "companion_templates missing for /campaigns/:id; falling back to legacy npc companion templates."
+            });
+            return db
+              .select({
+                id: npcTemplates.id,
+                companionTemplateId: sql<string | null>`NULL`,
+                name: npcTemplates.name,
+                description: npcTemplates.description,
+                personality: npcTemplates.personality,
+                classId: npcTemplates.classId,
+                hp: npcTemplates.hp,
+                ac: npcTemplates.ac
+              })
+              .from(npcTemplates)
+              .where(eq(npcTemplates.isCompanion, true));
+          }),
+        db
+          .select({
+            id: campaignFollowerAssignments.id,
+            campaignId: campaignFollowerAssignments.campaignId,
+            followerTemplateId: campaignFollowerAssignments.followerTemplateId,
+            npcTemplateId: campaignFollowerAssignments.npcTemplateId,
+            assignmentStatus: campaignFollowerAssignments.assignmentStatus,
+            assignedAt: campaignFollowerAssignments.assignedAt,
+            releasedAt: campaignFollowerAssignments.releasedAt,
+            expiresAt: campaignFollowerAssignments.expiresAt,
+            name: followerTemplates.name,
+            followerType: followerTemplates.followerType
+          })
+          .from(campaignFollowerAssignments)
+          .innerJoin(
+            followerTemplates,
+            eq(campaignFollowerAssignments.followerTemplateId, followerTemplates.id)
+          )
+          .where(eq(campaignFollowerAssignments.campaignId, id))
+          .catch((error) => {
+            if (
+              !isMissingAnyTableError(error, [
+                "campaign_follower_assignments",
+                "follower_templates"
+              ])
+            ) {
+              throw error;
+            }
+            logMissingTableFallbackOnce({
+              app,
+              key: "campaign-detail-follower-assignments",
+              error,
+              message:
+                "Follower canonical tables missing for /campaigns/:id; returning empty followerAssignments."
+            });
+            return [];
+          }),
         db
           .select()
           .from(sceneState)
@@ -854,15 +1204,39 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
         scene[0] !== undefined
           ? await db
               .select({
-                id: locations.id,
-                name: locations.name,
-                isSafe: locations.isSafe,
-                restEligible: locations.restEligible,
-                craftingStations: locations.craftingStations
+                id: sql<string>`coalesce(${worldLocations.id}, ${locations.id})`,
+                name: sql<string>`coalesce(${worldLocations.name}, ${locations.name})`,
+                isSafe: sql<boolean>`coalesce(${locations.isSafe}, 0)`,
+                restEligible: sql<boolean>`coalesce(${locations.restEligible}, 0)`,
+                craftingStations: sql<string>`coalesce(${locations.craftingStations}, '[]')`
               })
               .from(locations)
+              .leftJoin(worldLocations, eq(worldLocations.id, locations.id))
               .where(eq(locations.id, scene[0].locationId))
               .limit(1)
+              .catch((error) => {
+                if (!isMissingTableError(error, "world_locations")) {
+                  throw error;
+                }
+                logMissingTableFallbackOnce({
+                  app,
+                  key: "campaign-detail-location",
+                  error,
+                  message:
+                    "world_locations missing for /campaigns/:id; falling back to legacy location details."
+                });
+                return db
+                  .select({
+                    id: locations.id,
+                    name: locations.name,
+                    isSafe: locations.isSafe,
+                    restEligible: locations.restEligible,
+                    craftingStations: locations.craftingStations
+                  })
+                  .from(locations)
+                  .where(eq(locations.id, scene[0]!.locationId))
+                  .limit(1);
+              })
           : [];
       const resolvedPhase =
         scene[0] !== undefined
@@ -905,6 +1279,207 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
               talkActionLabel
             };
 
+      const availableTravelDestinations =
+        scene[0] === undefined
+          ? []
+          : await (async () => {
+              try {
+                const unlockRows = await db
+                  .select({
+                    worldLocationId: campaignLocationUnlocks.worldLocationId,
+                    unlockStatus: campaignLocationUnlocks.unlockStatus
+                  })
+                  .from(campaignLocationUnlocks)
+                  .where(eq(campaignLocationUnlocks.campaignId, id));
+                const unlockByLocationId = new Map(
+                  unlockRows.map((entry) => [entry.worldLocationId, entry.unlockStatus] as const)
+                );
+
+                const graphRows = await db
+                  .select({
+                    fromLocationId: locationConnections.fromLocationId,
+                    toLocationId: locationConnections.toLocationId
+                  })
+                  .from(locationConnections)
+                  .where(
+                    or(
+                      eq(locationConnections.fromLocationId, scene[0].locationId),
+                      eq(locationConnections.toLocationId, scene[0].locationId)
+                    )
+                  );
+                const destinationIds = new Set<string>([scene[0].locationId]);
+                for (const edge of graphRows) {
+                  if (edge.fromLocationId === scene[0].locationId) {
+                    destinationIds.add(edge.toLocationId);
+                  } else if (edge.toLocationId === scene[0].locationId) {
+                    destinationIds.add(edge.fromLocationId);
+                  }
+                }
+                const ids = [...destinationIds];
+                if (ids.length === 0) return [];
+
+                const accessRuleRows = await db
+                  .select({
+                    targetWorldLocationId: locationAccessRules.targetWorldLocationId,
+                    requiredQuestTemplateId: locationAccessRules.requiredQuestTemplateId,
+                    configJson: locationAccessRules.configJson
+                  })
+                  .from(locationAccessRules)
+                  .where(
+                    and(
+                      eq(locationAccessRules.isActive, true),
+                      inArray(locationAccessRules.targetWorldLocationId, ids)
+                    )
+                  );
+                const accessRulesByLocationId = new Map<
+                  string,
+                  Array<{
+                    requiredQuestTemplateId: string | null;
+                    configJson: string;
+                  }>
+                >();
+                for (const rule of accessRuleRows) {
+                  if (!rule.targetWorldLocationId) continue;
+                  const bucket = accessRulesByLocationId.get(rule.targetWorldLocationId) ?? [];
+                  bucket.push({
+                    requiredQuestTemplateId: rule.requiredQuestTemplateId,
+                    configJson: rule.configJson
+                  });
+                  accessRulesByLocationId.set(rule.targetWorldLocationId, bucket);
+                }
+
+                const completedQuestRows = await db
+                  .select({ questTemplateId: questRuns.questTemplateId })
+                  .from(questRuns)
+                  .where(and(eq(questRuns.campaignId, id), eq(questRuns.status, "completed")));
+                const completedQuestTemplateIds = new Set(
+                  completedQuestRows.map((entry) => entry.questTemplateId)
+                );
+
+                const accessByLocationId = new Map<
+                  string,
+                  {
+                    isAccessible: boolean;
+                    blockedReason: string | null;
+                  }
+                >();
+                for (const locationId of ids) {
+                  const rules = accessRulesByLocationId.get(locationId) ?? [];
+                  let blockedReason: string | null = null;
+                  for (const rule of rules) {
+                    if (
+                      rule.requiredQuestTemplateId &&
+                      !completedQuestTemplateIds.has(rule.requiredQuestTemplateId)
+                    ) {
+                      blockedReason = "quest_requirement";
+                      break;
+                    }
+                    const config = parseAccessRuleConfig(rule.configJson);
+                    if (
+                      config.minLevel !== undefined &&
+                      (player[0]?.level ?? 1) < config.minLevel
+                    ) {
+                      blockedReason = "level_requirement";
+                      break;
+                    }
+                  }
+                  accessByLocationId.set(locationId, {
+                    isAccessible: blockedReason === null,
+                    blockedReason
+                  });
+                }
+
+                const worldRows = await db
+                  .select({
+                    id: worldLocations.id,
+                    name: worldLocations.name,
+                    locationType: worldLocations.locationType,
+                    isUnlockedByDefault: worldLocations.isUnlockedByDefault
+                  })
+                  .from(worldLocations)
+                  .where(inArray(worldLocations.id, ids));
+
+                const facilityRows = await db
+                  .select({
+                    id: locationFacilities.id,
+                    locationId: locationFacilities.locationId,
+                    name: locationFacilities.name,
+                    facilityType: locationFacilities.facilityType
+                  })
+                  .from(locationFacilities)
+                  .where(inArray(locationFacilities.locationId, ids));
+                const facilitiesByLocation = new Map<
+                  string,
+                  Array<{
+                    id: string;
+                    name: string;
+                    facilityType: string;
+                  }>
+                >();
+                for (const facility of facilityRows) {
+                  const bucket = facilitiesByLocation.get(facility.locationId) ?? [];
+                  bucket.push({
+                    id: facility.id,
+                    name: facility.name,
+                    facilityType: facility.facilityType
+                  });
+                  facilitiesByLocation.set(facility.locationId, bucket);
+                }
+
+                return worldRows
+                  .filter((entry) => {
+                    if (entry.id === scene[0].locationId) return true;
+                    const access = accessByLocationId.get(entry.id);
+                    if (access && !access.isAccessible) return false;
+                    const unlockStatus = unlockByLocationId.get(entry.id);
+                    if (unlockStatus === "discovered" || unlockStatus === "unlocked") return true;
+                    return entry.isUnlockedByDefault;
+                  })
+                  .map((entry) => ({
+                    id: entry.id,
+                    name: entry.name,
+                    locationType: entry.locationType,
+                    isCurrent: entry.id === scene[0].locationId,
+                    unlockStatus:
+                      entry.id === scene[0].locationId
+                        ? "current"
+                        : (unlockByLocationId.get(entry.id) ??
+                          (entry.isUnlockedByDefault ? "default" : "locked")),
+                    isAccessible: accessByLocationId.get(entry.id)?.isAccessible ?? true,
+                    facilities: facilitiesByLocation.get(entry.id) ?? []
+                  }));
+              } catch (error) {
+                if (
+                  !isMissingAnyTableError(error, [
+                    "campaign_location_unlocks",
+                    "location_connections",
+                    "world_locations",
+                    "location_facilities"
+                  ])
+                ) {
+                  throw error;
+                }
+                logMissingTableFallbackOnce({
+                  app,
+                  key: "campaign-detail-travel",
+                  error,
+                  message:
+                    "Canonical travel tables missing for /campaigns/:id; returning a minimal legacy-safe destination list."
+                });
+                return [
+                  {
+                    id: scene[0].locationId,
+                    name: location?.name ?? scene[0].locationId,
+                    locationType: "town",
+                    isCurrent: true,
+                    unlockStatus: "current",
+                    isAccessible: true,
+                    facilities: []
+                  }
+                ];
+              }
+            })();
+
       return reply.status(200).send({
         campaign: {
           ...campaign,
@@ -916,12 +1491,15 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
         phase: resolvedPhase,
         available_actions: availableActions,
         talk_action_label: talkActionLabel,
+        availableTravelDestinations,
         playerState: player[0] ?? null,
         inventoryItems: inventory,
         unlockedSkills: skills,
-        questProgress: quests,
+        questRuns: quests,
+        companionStates: companions,
         companionState: companions,
         companionTemplates,
+        followerAssignments,
         sceneState: sceneWithLocation,
         turnHistory: turns,
         characterCardId: campaign.characterCardId ?? null,
@@ -1393,6 +1971,12 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
 
       return reply.status(200).send({ portraitUrl: portraitPath });
     } catch (error) {
+      if (isPayloadTooLargeError(error)) {
+        return reply.status(413).send({
+          code: "payload_too_large",
+          error: "Upload exceeds the 8MB limit."
+        });
+      }
       request.log.error(error);
       return reply.status(500).send({ error: "Failed to upload portrait." });
     }
@@ -1462,6 +2046,25 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
           .delete(campaignMemorySummary)
           .where(eq(campaignMemorySummary.campaignId, id));
         await tx.delete(turnHistory).where(eq(turnHistory.campaignId, id));
+        await tx
+          .delete(campaignWorldEvents)
+          .where(eq(campaignWorldEvents.campaignId, id));
+        await tx
+          .delete(campaignLocationUnlocks)
+          .where(eq(campaignLocationUnlocks.campaignId, id));
+        await tx
+          .delete(campaignFollowerAssignments)
+          .where(eq(campaignFollowerAssignments.campaignId, id));
+        await tx
+          .delete(campaignQuestStepStates)
+          .where(eq(campaignQuestStepStates.campaignId, id));
+        await tx
+          .delete(campaignQuestStates)
+          .where(eq(campaignQuestStates.campaignId, id));
+        await tx.delete(questRuns).where(eq(questRuns.campaignId, id));
+        await tx
+          .delete(campaignCompanionStates)
+          .where(eq(campaignCompanionStates.campaignId, id));
         await tx.delete(companionState).where(eq(companionState.campaignId, id));
         await tx.delete(unlockedSkills).where(eq(unlockedSkills.campaignId, id));
         await tx.delete(questProgress).where(eq(questProgress.campaignId, id));

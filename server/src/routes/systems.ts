@@ -4,10 +4,10 @@ import { z } from "zod";
 import { campaignIdParamSchema } from "@ellinia/shared";
 import { db } from "../db/client.js";
 import {
+  campaignCompanionStates,
   campaignMemorySummary,
   campaigns,
   chatMessages,
-  companionState,
   inventoryItems,
   itemTemplates,
   locations,
@@ -116,17 +116,22 @@ export const systemsRoute: FastifyPluginAsync = async (app) => {
       }
 
       const enemies = parseActiveEnemies(scene.activeEnemiesJson);
-      const companionCount = await db
-        .select({ count: companionState.id })
-        .from(companionState)
-        .where(and(eq(companionState.campaignId, campaignId), eq(companionState.isActive, true)));
+      const [companionCountRow] = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(campaignCompanionStates)
+        .where(
+          and(
+            eq(campaignCompanionStates.campaignId, campaignId),
+            eq(campaignCompanionStates.isActive, true)
+          )
+        );
 
       const advisoryLines = [
         `Great Sage: Query acknowledged - ${query}`,
         `Current location vector: ${scene.locationId}.`,
         `Hostile signatures: ${enemies.length}.`,
         `Vital stability: ${player.hpCurrent}/${player.hpMax}.`,
-        `Active companions: ${companionCount.length}.`,
+        `Active companions: ${companionCountRow?.count ?? 0}.`,
         scene.inCombat
           ? "Recommendation: stabilize formation first, then exploit weakest hostile thread."
           : "Recommendation: secure intent and social footing before escalating risk."
@@ -305,17 +310,17 @@ export const systemsRoute: FastifyPluginAsync = async (app) => {
       if (targetType === "companion") {
         const rows = await db
           .select({
-            stateId: companionState.id,
-            npcTemplateId: companionState.npcTemplateId,
-            relationshipValue: companionState.relationshipValue,
-            hpCurrent: companionState.hpCurrent,
-            hpMax: companionState.hpMax,
+            stateId: campaignCompanionStates.id,
+            npcTemplateId: campaignCompanionStates.npcTemplateId,
+            relationshipValue: campaignCompanionStates.relationshipValue,
+            hpCurrent: campaignCompanionStates.hpCurrent,
+            hpMax: campaignCompanionStates.hpMax,
             name: npcTemplates.name,
             personality: npcTemplates.personality
           })
-          .from(companionState)
-          .innerJoin(npcTemplates, eq(companionState.npcTemplateId, npcTemplates.id))
-          .where(eq(companionState.campaignId, campaignId));
+          .from(campaignCompanionStates)
+          .innerJoin(npcTemplates, eq(campaignCompanionStates.npcTemplateId, npcTemplates.id))
+          .where(eq(campaignCompanionStates.campaignId, campaignId));
         const companion = targetId
           ? rows.find((entry) => entry.stateId === targetId || entry.npcTemplateId === targetId)
           : rows[0];

@@ -6,6 +6,7 @@ export async function ensureSchemaExtensions() {
     CREATE TABLE IF NOT EXISTS character_cards (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
+      library_label TEXT,
       personality TEXT NOT NULL,
       description TEXT NOT NULL,
       scenario TEXT NOT NULL,
@@ -135,12 +136,21 @@ export async function ensureSchemaExtensions() {
   await db.run(sql.raw("ALTER TABLE player_state ADD COLUMN portrait_path TEXT")).catch(
     () => undefined
   );
+  await db.run(sql.raw("ALTER TABLE player_state ADD COLUMN mesos INTEGER NOT NULL DEFAULT 0")).catch(
+    () => undefined
+  );
+  await db.run(sql.raw("UPDATE player_state SET mesos = COALESCE(mesos, gold, 0)")).catch(
+    () => undefined
+  );
   await db.run(sql.raw("ALTER TABLE companion_state ADD COLUMN portrait_path TEXT")).catch(
     () => undefined
   );
   await db.run(
     sql.raw("ALTER TABLE character_cards ADD COLUMN first_message TEXT NOT NULL DEFAULT ''")
   ).catch(() => undefined);
+  await db.run(sql.raw("ALTER TABLE character_cards ADD COLUMN library_label TEXT")).catch(
+    () => undefined
+  );
   await db.run(
     sql.raw("ALTER TABLE character_cards ADD COLUMN example_messages TEXT NOT NULL DEFAULT '[]'")
   ).catch(() => undefined);

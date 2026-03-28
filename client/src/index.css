@@ -97,6 +97,10 @@
   .ell-phase-transition {
     animation: ell-phase-shift 220ms ease-out;
   }
+
+  .animate-glow {
+    animation: ell-glow-pulse 2.5s ease-in-out infinite;
+  }
 }
 
 @keyframes ell-pulse {
@@ -117,5 +121,17 @@
   100% {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+@keyframes ell-glow-pulse {
+  0% {
+    filter: drop-shadow(0 0 2px rgba(227, 201, 139, 0.55));
+  }
+  50% {
+    filter: drop-shadow(0 0 10px rgba(227, 201, 139, 0.8));
+  }
+  100% {
+    filter: drop-shadow(0 0 2px rgba(227, 201, 139, 0.55));
   }
 }
