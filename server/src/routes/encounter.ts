@@ -5,7 +5,7 @@ import { campaignIdParamSchema } from "@ellinia/shared";
 import { db } from "../db/client.js";
 import { buildAvailableActions, derivePhase, serializeAvailableActions } from "../engine/phase.js";
 import { locationEnemyPools, pickRandom } from "../engine/locationEnemyPools.js";
-import { campaigns, locations, monsterTemplates, sceneState } from "../db/schema.js";
+import { campaigns, locations, monsterHabitats, monsterTemplates, sceneState } from "../db/schema.js";
 
 const encounterBodySchema = z.object({
   locationId: z.string().min(1),
@@ -55,8 +55,20 @@ export const encounterRoute: FastifyPluginAsync = async (app) => {
         return reply.status(404).send({ error: "Location not found." });
       }
 
-      const pool = locationEnemyPools[locationId];
-      if (!pool || pool.length === 0) {
+      const habitatRows = await db
+        .select({
+          monsterTemplateId: monsterHabitats.monsterTemplateId,
+          spawnWeight: monsterHabitats.spawnWeight
+        })
+        .from(monsterHabitats)
+        .where(eq(monsterHabitats.worldLocationId, locationId));
+
+      const canonicalPool = habitatRows.flatMap((row) => {
+        const weight = Math.max(1, Number(row.spawnWeight ?? 1));
+        return Array.from({ length: weight }, () => row.monsterTemplateId);
+      });
+      const pool = canonicalPool.length > 0 ? canonicalPool : (locationEnemyPools[locationId] ?? []);
+      if (pool.length === 0) {
         return reply.status(400).send({ error: "No encounter pool configured for this location." });
       }
 

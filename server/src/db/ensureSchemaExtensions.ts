@@ -136,6 +136,12 @@ export async function ensureSchemaExtensions() {
   await db.run(sql.raw("ALTER TABLE player_state ADD COLUMN portrait_path TEXT")).catch(
     () => undefined
   );
+  await db.run(sql.raw("ALTER TABLE player_state ADD COLUMN mesos INTEGER NOT NULL DEFAULT 0")).catch(
+    () => undefined
+  );
+  await db.run(sql.raw("UPDATE player_state SET mesos = COALESCE(mesos, gold, 0)")).catch(
+    () => undefined
+  );
   await db.run(sql.raw("ALTER TABLE companion_state ADD COLUMN portrait_path TEXT")).catch(
     () => undefined
   );

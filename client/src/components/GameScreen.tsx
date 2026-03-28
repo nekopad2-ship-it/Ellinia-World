@@ -55,7 +55,8 @@ export default function GameScreen() {
   const attachedPersona = campaignState?.persona ?? null;
   const activePreset = campaignState?.activePreset ?? null;
   const characterName = threadCharacter?.name ?? "Unassigned Character";
-  const canVisitQuestBoard = locationId === "adventurers-guild";
+  const canVisitQuestBoard =
+    locationId === "loc-henesys-market" || locationId === "adventurers-guild";
   const fallbackPersonaClassId =
     attachedPersona?.classId ?? threadCharacter?.classId ?? campaignState?.playerState?.classId ?? "fighter";
 

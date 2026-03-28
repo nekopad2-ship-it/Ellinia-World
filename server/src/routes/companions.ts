@@ -6,10 +6,11 @@ import { z } from "zod";
 import { campaignIdParamSchema } from "@ellinia/shared";
 import { db } from "../db/client.js";
 import {
+  campaignCompanionStates,
   campaigns,
   chatMessages,
   classTemplates,
-  companionState,
+  companionTemplates,
   npcTemplates,
   playerState,
   turnHistory
@@ -163,13 +164,26 @@ export const companionsRoute: FastifyPluginAsync = async (app) => {
         return reply.status(404).send({ error: "Companion NPC not found." });
       }
 
+      const [template] = await db
+        .select({
+          id: companionTemplates.id,
+          npcTemplateId: companionTemplates.npcTemplateId,
+          defaultRelationshipValue: companionTemplates.defaultRelationshipValue
+        })
+        .from(companionTemplates)
+        .where(eq(companionTemplates.npcTemplateId, npcId))
+        .limit(1);
+      if (!template) {
+        return reply.status(404).send({ error: "Companion template not found." });
+      }
+
       const [existing] = await db
         .select()
-        .from(companionState)
+        .from(campaignCompanionStates)
         .where(
           and(
-            eq(companionState.campaignId, campaignId),
-            eq(companionState.npcTemplateId, npcId)
+            eq(campaignCompanionStates.campaignId, campaignId),
+            eq(campaignCompanionStates.companionTemplateId, template.id)
           )
         )
         .limit(1);
@@ -179,13 +193,13 @@ export const companionsRoute: FastifyPluginAsync = async (app) => {
       }
 
       const activeCompanions = await db
-        .select({ id: companionState.id })
-        .from(companionState)
+        .select({ id: campaignCompanionStates.id })
+        .from(campaignCompanionStates)
         .where(
           and(
-            eq(companionState.campaignId, campaignId),
-            eq(companionState.isActive, true),
-            ne(companionState.npcTemplateId, npcId)
+            eq(campaignCompanionStates.campaignId, campaignId),
+            eq(campaignCompanionStates.isActive, true),
+            ne(campaignCompanionStates.npcTemplateId, npcId)
           )
         );
       if (activeCompanions.length >= 2) {
@@ -194,32 +208,35 @@ export const companionsRoute: FastifyPluginAsync = async (app) => {
 
       if (existing) {
         await db
-          .update(companionState)
+          .update(campaignCompanionStates)
           .set({
             isActive: true,
+            stateStatus: "active",
             hpCurrent: Math.max(1, existing.hpCurrent),
             hpMax: npc.hp
           })
-          .where(eq(companionState.id, existing.id));
+          .where(eq(campaignCompanionStates.id, existing.id));
       } else {
-        await db.insert(companionState).values({
+        await db.insert(campaignCompanionStates).values({
           id: crypto.randomUUID(),
           campaignId,
+          companionTemplateId: template.id,
           npcTemplateId: npcId,
+          stateStatus: "active",
           isActive: true,
           hpCurrent: npc.hp,
           hpMax: npc.hp,
-          relationshipValue: 0
+          relationshipValue: template.defaultRelationshipValue ?? 0
         });
       }
 
       const [updated] = await db
         .select()
-        .from(companionState)
+        .from(campaignCompanionStates)
         .where(
           and(
-            eq(companionState.campaignId, campaignId),
-            eq(companionState.npcTemplateId, npcId)
+            eq(campaignCompanionStates.campaignId, campaignId),
+            eq(campaignCompanionStates.npcTemplateId, npcId)
           )
         )
         .limit(1);
@@ -241,11 +258,11 @@ export const companionsRoute: FastifyPluginAsync = async (app) => {
     try {
       const [row] = await db
         .select()
-        .from(companionState)
+        .from(campaignCompanionStates)
         .where(
           and(
-            eq(companionState.campaignId, campaignId),
-            eq(companionState.npcTemplateId, npcId)
+            eq(campaignCompanionStates.campaignId, campaignId),
+            eq(campaignCompanionStates.npcTemplateId, npcId)
           )
         )
         .limit(1);
@@ -255,14 +272,14 @@ export const companionsRoute: FastifyPluginAsync = async (app) => {
       }
 
       await db
-        .update(companionState)
-        .set({ isActive: false })
-        .where(eq(companionState.id, row.id));
+        .update(campaignCompanionStates)
+        .set({ isActive: false, stateStatus: "inactive" })
+        .where(eq(campaignCompanionStates.id, row.id));
 
       const [updated] = await db
         .select()
-        .from(companionState)
-        .where(eq(companionState.id, row.id))
+        .from(campaignCompanionStates)
+        .where(eq(campaignCompanionStates.id, row.id))
         .limit(1);
 
       return reply.status(200).send(updated);
@@ -299,12 +316,12 @@ export const companionsRoute: FastifyPluginAsync = async (app) => {
             .limit(1),
           db
             .select()
-            .from(companionState)
+            .from(campaignCompanionStates)
             .where(
               and(
-                eq(companionState.campaignId, campaignId),
-                eq(companionState.npcTemplateId, npcId),
-                eq(companionState.isActive, true)
+                eq(campaignCompanionStates.campaignId, campaignId),
+                eq(campaignCompanionStates.npcTemplateId, npcId),
+                eq(campaignCompanionStates.isActive, true)
               )
             )
             .limit(1),
@@ -365,9 +382,9 @@ export const companionsRoute: FastifyPluginAsync = async (app) => {
 
       const relationshipValue = companionRow.relationshipValue + 1;
       await db
-        .update(companionState)
+        .update(campaignCompanionStates)
         .set({ relationshipValue })
-        .where(eq(companionState.id, companionRow.id));
+        .where(eq(campaignCompanionStates.id, companionRow.id));
 
       const resolvedResult = {
         success: true,
@@ -478,12 +495,12 @@ export const companionsRoute: FastifyPluginAsync = async (app) => {
       if (!campaign) return reply.status(404).send({ error: "Campaign not found." });
 
       const [companion] = await db
-        .select({ id: companionState.id })
-        .from(companionState)
+        .select({ id: campaignCompanionStates.id })
+        .from(campaignCompanionStates)
         .where(
           and(
-            eq(companionState.campaignId, campaignId),
-            eq(companionState.npcTemplateId, npcId)
+            eq(campaignCompanionStates.campaignId, campaignId),
+            eq(campaignCompanionStates.npcTemplateId, npcId)
           )
         )
         .limit(1);
@@ -509,9 +526,9 @@ export const companionsRoute: FastifyPluginAsync = async (app) => {
       await writeFile(absolutePath, bytes);
 
       await db
-        .update(companionState)
+        .update(campaignCompanionStates)
         .set({ portraitPath })
-        .where(eq(companionState.id, companion.id));
+        .where(eq(campaignCompanionStates.id, companion.id));
 
       return reply.status(200).send({ portraitUrl: portraitPath });
     } catch (error) {

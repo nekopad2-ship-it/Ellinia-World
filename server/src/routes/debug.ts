@@ -4,16 +4,16 @@ import { z } from "zod";
 import { campaignIdParamSchema } from "@ellinia/shared";
 import { db } from "../db/client.js";
 import {
+  campaignQuestStates,
   campaigns,
   inventoryItems,
   itemTemplates,
   locations,
   playerState,
-  questProgress,
-  questTemplates,
   sceneState
 } from "../db/schema.js";
 import { buildAvailableActions, derivePhase, serializeAvailableActions } from "../engine/phase.js";
+import { completeQuestRunByStateId } from "../runtime/questRuntime.js";
 
 const valueBodySchema = z.object({
   value: z.number().int()
@@ -235,49 +235,44 @@ export const debugRoute: FastifyPluginAsync = async (app) => {
 
       const [quest] = await db
         .select({
-          id: questProgress.id,
-          questTemplateId: questProgress.questTemplateId,
-          progressJson: questProgress.progressJson,
-          questType: questTemplates.questType,
-          objectiveJson: questTemplates.objectiveJson
+          id: campaignQuestStates.id
         })
-        .from(questProgress)
-        .innerJoin(questTemplates, eq(questProgress.questTemplateId, questTemplates.id))
-        .where(and(eq(questProgress.campaignId, campaignId), eq(questProgress.id, questId)))
+        .from(campaignQuestStates)
+        .where(and(eq(campaignQuestStates.campaignId, campaignId), eq(campaignQuestStates.id, questId)))
         .limit(1);
-      if (!quest) {
+
+      const [fallbackByTemplate] = quest
+        ? []
+        : await db
+            .select({
+              id: campaignQuestStates.id
+            })
+            .from(campaignQuestStates)
+            .where(
+              and(
+                eq(campaignQuestStates.campaignId, campaignId),
+                eq(campaignQuestStates.questTemplateId, questId),
+                eq(campaignQuestStates.status, "active")
+              )
+            )
+            .limit(1);
+      const questStateId = quest?.id ?? fallbackByTemplate?.id;
+      if (!questStateId) {
         return reply.status(404).send({ error: "Quest not found for this campaign." });
       }
 
-      const objective = (() => {
-        try {
-          return JSON.parse(quest.objectiveJson) as { required?: number };
-        } catch {
-          return {};
-        }
-      })();
-
-      const nextProgress =
-        quest.questType === "kill"
-          ? {
-              killed: Number(objective.required ?? 10),
-              required: Number(objective.required ?? 10)
-            }
-          : quest.questType === "delivery"
-            ? { delivered: true }
-            : { escorted: true };
-
-      await db
-        .update(questProgress)
-        .set({
-          status: "completed",
-          progressJson: JSON.stringify(nextProgress)
-        })
-        .where(eq(questProgress.id, quest.id));
+      const completed = await completeQuestRunByStateId({
+        database: db,
+        campaignId,
+        questStateId
+      });
+      if (!completed) {
+        return reply.status(404).send({ error: "Quest not found for this campaign." });
+      }
 
       return reply.status(200).send({
         success: true,
-        questId: quest.id,
+        questId: completed.id,
         status: "completed"
       });
     } catch (error) {

@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import {
   narrationRequestSchema,
@@ -10,26 +10,34 @@ import {
 } from "@ellinia/shared";
 import { db } from "../db/client.js";
 import {
+  campaignFollowerAssignments,
+  campaignLocationUnlocks,
   campaignMemorySummary,
   campaigns,
+  campaignCompanionStates,
   characterCards,
   chatMessages,
   classTemplates,
-  companionState,
+  companionTemplates,
+  followerTemplates,
   inventoryItems,
   itemTemplates,
+  locationAccessRules,
+  locationConnections,
   locations,
+  monsterHabitats,
   monsterTemplates,
   npcTemplates,
   personaProfiles,
   playerState,
-  questProgress,
+  questRuns,
   questTemplates,
   recipeTemplates,
   skillTemplates,
   sceneState,
   turnHistory,
-  unlockedSkills
+  unlockedSkills,
+  worldLocations
 } from "../db/schema.js";
 import { narrateStream } from "../llm/narrate.js";
 import { persistResolution, resolve } from "../engine/resolve.js";
@@ -48,6 +56,7 @@ import { buildMemoryContext, rollSummaryText } from "../llm/memoryStack.js";
 import { buildTurnMetadata, stringifyMetadata } from "../llm/chatMetadata.js";
 import { finalizeLatestWriterVariantGroup } from "../llm/writerVariants.js";
 import { getRuntimeLlmConfig } from "../llm/providerRuntime.js";
+import { loadActiveQuestsForResolution } from "../runtime/questRuntime.js";
 
 type ExtractionOutput = {
   actionType: string;
@@ -304,6 +313,22 @@ function parseCraftingStationsJson(value: string | null | undefined): string[] {
   }
 }
 
+function parseAccessRuleConfig(value: string | null | undefined): { minLevel?: number } {
+  if (!value) return {};
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const record = parsed as Record<string, unknown>;
+    const minLevel =
+      typeof record.minLevel === "number"
+        ? Math.max(1, Math.floor(record.minLevel))
+        : undefined;
+    return { minLevel };
+  } catch {
+    return {};
+  }
+}
+
 function parseSceneEnemiesJson(activeEnemiesJson: string): Array<{
   instanceId: string;
   templateId: string;
@@ -442,6 +467,7 @@ function bootstrapAttackCombat(args: {
   monsters: CombatBootstrapMonsterRow[];
   npcs: CombatBootstrapNpcRow[];
   companions: CombatBootstrapCompanionRow[];
+  fallbackMonsterIds?: string[];
 }): {
   scene: {
     inCombat: boolean;
@@ -504,7 +530,7 @@ function bootstrapAttackCombat(args: {
   })();
 
   const fallbackMonster = (() => {
-    const pool = locationEnemyPools[args.scene.locationId] ?? [];
+    const pool = args.fallbackMonsterIds ?? locationEnemyPools[args.scene.locationId] ?? [];
     if (pool.length === 0) return null;
     const selectedMonsterIds = pickRandom(pool, 1);
     const selectedMonsterId = selectedMonsterIds[0];
@@ -821,17 +847,7 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         .where(eq(classTemplates.id, player.classId))
         .limit(1);
 
-      const [location] = await db
-        .select()
-        .from(locations)
-        .where(eq(locations.id, scene.locationId))
-        .limit(1);
-
-      if (!classTemplate || !location) {
-        return reply.status(404).send({ error: "Class or location data missing." });
-      }
-
-      const locationRows = await db
+      const [currentLocationMechanics] = await db
         .select({
           id: locations.id,
           name: locations.name,
@@ -839,8 +855,191 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
           restEligible: locations.restEligible,
           craftingStations: locations.craftingStations
         })
-        .from(locations);
+        .from(locations)
+        .where(eq(locations.id, scene.locationId))
+        .limit(1);
+
+      if (!classTemplate || !currentLocationMechanics) {
+        return reply.status(404).send({ error: "Class or location data missing." });
+      }
+
+      const unlockRows = await db
+        .select({
+          worldLocationId: campaignLocationUnlocks.worldLocationId,
+          unlockStatus: campaignLocationUnlocks.unlockStatus
+        })
+        .from(campaignLocationUnlocks)
+        .where(eq(campaignLocationUnlocks.campaignId, id));
+      const unlockByLocationId = new Map(
+        unlockRows.map((entry) => [entry.worldLocationId, entry.unlockStatus] as const)
+      );
+
+      const graphEdges = await db
+        .select({
+          id: locationConnections.id,
+          fromLocationId: locationConnections.fromLocationId,
+          toLocationId: locationConnections.toLocationId
+        })
+        .from(locationConnections)
+        .where(
+          or(
+            eq(locationConnections.fromLocationId, scene.locationId),
+            eq(locationConnections.toLocationId, scene.locationId)
+          )
+        );
+
+      const travelCandidateIds = new Set<string>([scene.locationId]);
+      for (const edge of graphEdges) {
+        if (edge.fromLocationId === scene.locationId) {
+          travelCandidateIds.add(edge.toLocationId);
+        } else if (edge.toLocationId === scene.locationId) {
+          travelCandidateIds.add(edge.fromLocationId);
+        }
+      }
+
+      const travelCandidateList = [...travelCandidateIds];
+      const accessRuleRows =
+        travelCandidateList.length > 0
+          ? await db
+              .select({
+                targetWorldLocationId: locationAccessRules.targetWorldLocationId,
+                requiredQuestTemplateId: locationAccessRules.requiredQuestTemplateId,
+                configJson: locationAccessRules.configJson
+              })
+              .from(locationAccessRules)
+              .where(
+                and(
+                  eq(locationAccessRules.isActive, true),
+                  inArray(locationAccessRules.targetWorldLocationId, travelCandidateList)
+                )
+              )
+          : [];
+      const accessRulesByLocationId = new Map<
+        string,
+        Array<{
+          requiredQuestTemplateId: string | null;
+          configJson: string;
+        }>
+      >();
+      for (const rule of accessRuleRows) {
+        if (!rule.targetWorldLocationId) continue;
+        const bucket = accessRulesByLocationId.get(rule.targetWorldLocationId) ?? [];
+        bucket.push({
+          requiredQuestTemplateId: rule.requiredQuestTemplateId,
+          configJson: rule.configJson
+        });
+        accessRulesByLocationId.set(rule.targetWorldLocationId, bucket);
+      }
+
+      const completedQuestRows = await db
+        .select({ questTemplateId: questRuns.questTemplateId })
+        .from(questRuns)
+        .where(and(eq(questRuns.campaignId, id), eq(questRuns.status, "completed")));
+      const completedQuestTemplateIds = new Set(
+        completedQuestRows.map((entry) => entry.questTemplateId)
+      );
+
+      const accessByLocationId = new Map<
+        string,
+        {
+          isAccessible: boolean;
+          blockedReason: string | null;
+        }
+      >();
+      for (const locationId of travelCandidateList) {
+        const rules = accessRulesByLocationId.get(locationId) ?? [];
+        let blockedReason: string | null = null;
+
+        for (const rule of rules) {
+          if (
+            rule.requiredQuestTemplateId &&
+            !completedQuestTemplateIds.has(rule.requiredQuestTemplateId)
+          ) {
+            blockedReason = "quest_requirement";
+            break;
+          }
+          const config = parseAccessRuleConfig(rule.configJson);
+          if (config.minLevel !== undefined && player.level < config.minLevel) {
+            blockedReason = "level_requirement";
+            break;
+          }
+        }
+
+        accessByLocationId.set(locationId, {
+          isAccessible: blockedReason === null,
+          blockedReason
+        });
+      }
+
+      const canonicalTravelRows =
+        travelCandidateList.length > 0
+          ? await db
+              .select({
+                id: worldLocations.id,
+                name: worldLocations.name,
+                isUnlockedByDefault: worldLocations.isUnlockedByDefault
+              })
+              .from(worldLocations)
+              .where(inArray(worldLocations.id, travelCandidateList))
+          : [];
+
+      const canonicalTravelIdSet = new Set(canonicalTravelRows.map((entry) => entry.id));
+      const mechanicalTravelRows =
+        travelCandidateList.length > 0
+          ? await db
+              .select({
+                id: locations.id,
+                name: locations.name,
+                isSafe: locations.isSafe,
+                restEligible: locations.restEligible,
+                craftingStations: locations.craftingStations
+              })
+              .from(locations)
+              .where(inArray(locations.id, travelCandidateList))
+          : [];
+      const mechanicalByLocationId = new Map(
+        mechanicalTravelRows.map((entry) => [entry.id, entry] as const)
+      );
+
+      const locationRows: LocationReference[] = canonicalTravelRows
+        .filter((entry) => {
+          if (entry.id === scene.locationId) return true;
+          const access = accessByLocationId.get(entry.id);
+          if (access && !access.isAccessible) return false;
+          const unlockedStatus = unlockByLocationId.get(entry.id);
+          if (unlockedStatus === "discovered" || unlockedStatus === "unlocked") return true;
+          return entry.isUnlockedByDefault;
+        })
+        .map((entry) => {
+          const mechanics = mechanicalByLocationId.get(entry.id);
+          return {
+            id: entry.id,
+            name: entry.name,
+            isSafe: mechanics?.isSafe ?? false,
+            restEligible: mechanics?.restEligible ?? false,
+            craftingStations: mechanics?.craftingStations ?? "[]"
+          };
+        })
+        .filter((entry) => entry.id === scene.locationId || canonicalTravelIdSet.has(entry.id));
+
+      if (!locationRows.some((entry) => entry.id === scene.locationId)) {
+        locationRows.unshift({
+          id: scene.locationId,
+          name: currentLocationMechanics.name,
+          isSafe: currentLocationMechanics.isSafe,
+          restEligible: currentLocationMechanics.restEligible,
+          craftingStations: currentLocationMechanics.craftingStations
+        });
+      }
+
       const locationById = new Map(locationRows.map((entry) => [entry.id, entry]));
+      const location = locationById.get(scene.locationId) ?? {
+        id: currentLocationMechanics.id,
+        name: currentLocationMechanics.name,
+        isSafe: currentLocationMechanics.isSafe,
+        restEligible: currentLocationMechanics.restEligible,
+        craftingStations: currentLocationMechanics.craftingStations
+      };
 
       const inventory = await db
         .select({
@@ -876,20 +1075,7 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         .innerJoin(skillTemplates, eq(unlockedSkills.skillTemplateId, skillTemplates.id))
         .where(eq(unlockedSkills.campaignId, id));
 
-      const activeQuests = await db
-        .select({
-          id: questProgress.id,
-          campaignId: questProgress.campaignId,
-          questTemplateId: questProgress.questTemplateId,
-          status: questProgress.status,
-          progressJson: questProgress.progressJson,
-          questType: questTemplates.questType,
-          objectiveJson: questTemplates.objectiveJson,
-          xpReward: questTemplates.xpReward
-        })
-        .from(questProgress)
-        .innerJoin(questTemplates, eq(questProgress.questTemplateId, questTemplates.id))
-        .where(and(eq(questProgress.campaignId, id), eq(questProgress.status, "active")));
+      const activeQuests = await loadActiveQuestsForResolution(db, id);
 
       const recipes = await db
         .select({
@@ -945,24 +1131,29 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
 
       const companions = await db
         .select({
-          id: companionState.id,
-          npcTemplateId: companionState.npcTemplateId,
+          id: campaignCompanionStates.id,
+          npcTemplateId: campaignCompanionStates.npcTemplateId,
           name: npcTemplates.name,
           personality: npcTemplates.personality,
           className: classTemplates.name,
           classId: classTemplates.id,
           classIsSupport: classTemplates.isSupport,
           classAttackBonus: classTemplates.attackBonus,
-          hpCurrent: companionState.hpCurrent,
-          hpMax: companionState.hpMax,
-          relationshipValue: companionState.relationshipValue,
-          isActive: companionState.isActive,
+          hpCurrent: campaignCompanionStates.hpCurrent,
+          hpMax: campaignCompanionStates.hpMax,
+          relationshipValue: campaignCompanionStates.relationshipValue,
+          isActive: campaignCompanionStates.isActive,
           ac: npcTemplates.ac
         })
-        .from(companionState)
-        .innerJoin(npcTemplates, eq(companionState.npcTemplateId, npcTemplates.id))
+        .from(campaignCompanionStates)
+        .innerJoin(npcTemplates, eq(campaignCompanionStates.npcTemplateId, npcTemplates.id))
         .innerJoin(classTemplates, eq(npcTemplates.classId, classTemplates.id))
-        .where(and(eq(companionState.campaignId, id), eq(companionState.isActive, true)));
+        .where(
+          and(
+            eq(campaignCompanionStates.campaignId, id),
+            eq(campaignCompanionStates.isActive, true)
+          )
+        );
 
       const npcCombatRows = await db
         .select({
@@ -977,18 +1168,41 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         .innerJoin(classTemplates, eq(npcTemplates.classId, classTemplates.id))
         .where(eq(npcTemplates.isCompanion, false));
 
-      const monsterCombatRows = await db
+      const habitatRows = await db
         .select({
-          id: monsterTemplates.id,
-          name: monsterTemplates.name,
-          hp: monsterTemplates.hp,
-          ac: monsterTemplates.ac,
-          attackBonus: monsterTemplates.attackBonus,
-          damageBase: monsterTemplates.damageBase,
-          damageStat: monsterTemplates.damageStat,
-          xpReward: monsterTemplates.xpReward
+          monsterTemplateId: monsterHabitats.monsterTemplateId
         })
-        .from(monsterTemplates);
+        .from(monsterHabitats)
+        .where(eq(monsterHabitats.worldLocationId, scene.locationId));
+      const habitatMonsterIds = [...new Set(habitatRows.map((entry) => entry.monsterTemplateId))];
+
+      const monsterCombatRows =
+        habitatMonsterIds.length > 0
+          ? await db
+              .select({
+                id: monsterTemplates.id,
+                name: monsterTemplates.name,
+                hp: monsterTemplates.hp,
+                ac: monsterTemplates.ac,
+                attackBonus: monsterTemplates.attackBonus,
+                damageBase: monsterTemplates.damageBase,
+                damageStat: monsterTemplates.damageStat,
+                xpReward: monsterTemplates.xpReward
+              })
+              .from(monsterTemplates)
+              .where(inArray(monsterTemplates.id, habitatMonsterIds))
+          : await db
+              .select({
+                id: monsterTemplates.id,
+                name: monsterTemplates.name,
+                hp: monsterTemplates.hp,
+                ac: monsterTemplates.ac,
+                attackBonus: monsterTemplates.attackBonus,
+                damageBase: monsterTemplates.damageBase,
+                damageStat: monsterTemplates.damageStat,
+                xpReward: monsterTemplates.xpReward
+              })
+              .from(monsterTemplates);
 
       const [activeCharacterRow] = await db
         .select({
@@ -1309,7 +1523,10 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
                 name: npc.name
               })),
               ...(() => {
-                const pool = locationEnemyPools[scene.locationId] ?? [];
+                const pool =
+                  habitatMonsterIds.length > 0
+                    ? habitatMonsterIds
+                    : (locationEnemyPools[scene.locationId] ?? []);
                 return pool
                   .map((monsterId) => monsterCombatRows.find((monster) => monster.id === monsterId))
                   .filter((monster): monster is CombatBootstrapMonsterRow => Boolean(monster))
@@ -1395,6 +1612,7 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         scene,
         monsters: monsterCombatRows,
         npcs: npcCombatRows,
+        fallbackMonsterIds: habitatMonsterIds.length > 0 ? habitatMonsterIds : undefined,
         companions: companions.map((companion) => ({
           id: companion.id,
           npcTemplateId: companion.npcTemplateId,

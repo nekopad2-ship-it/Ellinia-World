@@ -3,13 +3,13 @@ import type { PlayerIntent, ResolvedResult } from "@ellinia/shared";
 import { eq } from "drizzle-orm";
 import type { db } from "../db/client.js";
 import {
-  companionState,
+  campaignCompanionStates,
   inventoryItems,
   playerState,
-  questProgress,
   sceneState,
   unlockedSkills
 } from "../db/schema.js";
+import { applyQuestResolutionPatches } from "../runtime/questRuntime.js";
 
 type ItemType = "weapon" | "armor" | "consumable" | "material" | "quest";
 type AttackStat = "str" | "dex" | "int" | "wis" | "none";
@@ -43,13 +43,26 @@ export type InventoryWithTemplate = {
 
 export type ActiveQuestWithTemplate = {
   id: string;
+  questRunId: string;
+  runIndex: number;
   campaignId: string;
   questTemplateId: string;
   status: "active" | "completed" | "failed";
   progressJson: string;
-  questType: "kill" | "delivery" | "escort";
+  questType:
+    | "kill"
+    | "delivery"
+    | "escort"
+    | "investigation"
+    | "dungeon_clear"
+    | "festival_escort"
+    | "rift_response"
+    | "travel"
+    | "interaction"
+    | "hybrid";
   objectiveJson: string;
   xpReward: number;
+  rewardMesos: number;
 };
 
 export type CampaignResolutionState = {
@@ -74,6 +87,7 @@ export type CampaignResolutionState = {
     wisdom: number;
     charisma: number;
     currentLocationId: string;
+    mesos: number;
   };
   classTemplate: {
     id: string;
@@ -150,6 +164,7 @@ type ResolutionUpdates = {
     level: number;
     xpToNextLevel: number;
     currentLocationId: string;
+    mesos: number;
   }>;
   scene: Partial<{
     activeEnemiesJson: string;
@@ -632,6 +647,7 @@ function resolveAttack(state: CampaignResolutionState): ResolutionOutput {
     });
 
     const completedQuestXp: Array<{ questId: string; xp: number }> = [];
+    const completedQuestMesos: Array<{ questId: string; mesos: number }> = [];
     state.activeQuests
       .filter((quest) => quest.status === "active" && quest.questType === "kill")
       .forEach((quest) => {
@@ -674,16 +690,27 @@ function resolveAttack(state: CampaignResolutionState): ResolutionOutput {
         output.updatedPlayer.xpCurrent += quest.xpReward;
         output.updates.player.xpCurrent = output.updatedPlayer.xpCurrent;
         completedQuestXp.push({ questId: quest.questTemplateId, xp: quest.xpReward });
+        if (quest.rewardMesos > 0) {
+          output.updatedPlayer.mesos += quest.rewardMesos;
+          output.updates.player.mesos = output.updatedPlayer.mesos;
+          completedQuestMesos.push({
+            questId: quest.questTemplateId,
+            mesos: quest.rewardMesos
+          });
+        }
       });
 
-    completedQuestXp.forEach((entry) => {
-      output.resolvedResult.changes.push({
-        type: "quest-complete",
-        questId: entry.questId,
-        xpAwarded: entry.xp
-      });
-      output.resolvedResult.changes.push({
-        type: "xp",
+      completedQuestXp.forEach((entry) => {
+        const mesosAwarded =
+          completedQuestMesos.find((mesos) => mesos.questId === entry.questId)?.mesos ?? 0;
+        output.resolvedResult.changes.push({
+          type: "quest-complete",
+          questId: entry.questId,
+          xpAwarded: entry.xp,
+          mesosAwarded
+        });
+        output.resolvedResult.changes.push({
+          type: "xp",
         delta: entry.xp,
         current: output.updatedPlayer.xpCurrent
       });
@@ -1233,6 +1260,7 @@ export async function persistResolution(
       level: number;
       xpToNextLevel: number;
       currentLocationId: string;
+      mesos: number;
     }> = {};
     if (resolution.updates.player.hpCurrent !== undefined) {
       playerPatch.hpCurrent = resolution.updates.player.hpCurrent;
@@ -1252,6 +1280,9 @@ export async function persistResolution(
     }
     if (resolution.updates.player.currentLocationId !== undefined) {
       playerPatch.currentLocationId = resolution.updates.player.currentLocationId;
+    }
+    if (resolution.updates.player.mesos !== undefined) {
+      playerPatch.mesos = resolution.updates.player.mesos;
     }
     if (Object.keys(playerPatch).length > 0) {
       await tx.update(playerState).set(playerPatch).where(eq(playerState.campaignId, campaignId));
@@ -1306,17 +1337,11 @@ export async function persistResolution(
       }
     }
 
-    for (const questPatch of resolution.updates.quests) {
-      const patch: Partial<{
-        status: "active" | "completed" | "failed";
-        progressJson: string;
-      }> = {};
-      if (questPatch.status !== undefined) patch.status = questPatch.status;
-      if (questPatch.progressJson !== undefined) patch.progressJson = questPatch.progressJson;
-      if (Object.keys(patch).length > 0) {
-        await tx.update(questProgress).set(patch).where(eq(questProgress.id, questPatch.id));
-      }
-    }
+    await applyQuestResolutionPatches({
+      database: tx,
+      campaignId,
+      patches: resolution.updates.quests
+    });
 
     for (const skillPatch of resolution.updates.skills) {
       await tx
@@ -1337,7 +1362,10 @@ export async function persistResolution(
         patch.relationshipValue = companionPatch.relationshipValue;
       }
       if (Object.keys(patch).length > 0) {
-        await tx.update(companionState).set(patch).where(eq(companionState.id, companionPatch.id));
+        await tx
+          .update(campaignCompanionStates)
+          .set(patch)
+          .where(eq(campaignCompanionStates.id, companionPatch.id));
       }
     }
   });

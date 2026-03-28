@@ -268,6 +268,89 @@ export const updateCampaignBodySchema = z
   .strict();
 export type UpdateCampaignBody = z.infer<typeof updateCampaignBodySchema>;
 
+export const canonicalQuestKindSchema = z.enum([
+  "combat",
+  "delivery",
+  "escort",
+  "investigation",
+  "dungeon",
+  "festival",
+  "rift_response",
+  "travel",
+  "interaction",
+  "hybrid"
+]);
+export type CanonicalQuestKind = z.infer<typeof canonicalQuestKindSchema>;
+
+export const questRunStatusSchema = z.enum([
+  "active",
+  "completed",
+  "failed",
+  "abandoned"
+]);
+export type QuestRunStatus = z.infer<typeof questRunStatusSchema>;
+
+export const questStepStatusSchema = z.enum([
+  "pending",
+  "active",
+  "completed",
+  "failed",
+  "skipped"
+]);
+export type QuestStepStatus = z.infer<typeof questStepStatusSchema>;
+
+export const questObjectiveStepTypeSchema = z.enum([
+  "kill",
+  "delivery",
+  "escort",
+  "investigate",
+  "dungeon_clear",
+  "travel",
+  "talk",
+  "collect",
+  "use_item",
+  "survive",
+  "rift_response"
+]);
+export type QuestObjectiveStepType = z.infer<typeof questObjectiveStepTypeSchema>;
+
+export const followerAssignmentStatusSchema = z.enum([
+  "offered",
+  "assigned",
+  "active",
+  "completed",
+  "dismissed",
+  "expired"
+]);
+export type FollowerAssignmentStatus = z.infer<typeof followerAssignmentStatusSchema>;
+
+export const locationUnlockStatusSchema = z.enum([
+  "locked",
+  "discovered",
+  "unlocked",
+  "blocked"
+]);
+export type LocationUnlockStatus = z.infer<typeof locationUnlockStatusSchema>;
+
+export const worldEventStatusSchema = z.enum([
+  "pending",
+  "active",
+  "resolved",
+  "expired",
+  "cancelled"
+]);
+export type WorldEventStatus = z.infer<typeof worldEventStatusSchema>;
+
+export const worldEventTypeSchema = z.enum([
+  "rift_opening",
+  "festival_window",
+  "dungeon_emergency",
+  "access_override",
+  "weather_anomaly",
+  "story_incident"
+]);
+export type WorldEventType = z.infer<typeof worldEventTypeSchema>;
+
 export const personaProfileSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
