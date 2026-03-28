@@ -24,11 +24,18 @@ import {
   npcTemplates,
   playerState,
   questProgress,
+  promptPresets,
   recipeTemplates,
   sceneState,
   turnHistory,
   unlockedSkills
 } from "../db/schema.js";
+import {
+  buildAvailableActions,
+  derivePhase,
+  hasHumanoidCombatTarget,
+  serializeAvailableActions
+} from "../engine/phase.js";
 
 type StartingStats = {
   hpMax: number;
@@ -61,6 +68,13 @@ const personaPatchSchema = z.object({
 const favouritePatchSchema = z.object({
   starred: z.boolean()
 });
+
+const activePresetPatchSchema = z
+  .object({
+    activePresetId: z.string().trim().min(1).nullable().optional(),
+    active_preset_id: z.string().trim().min(1).nullable().optional()
+  })
+  .strict();
 
 const characterCardParamSchema = z.object({
   cardId: z.string().min(1)
@@ -136,6 +150,15 @@ function deriveStartingStats(primaryAttackStat: string): StartingStats {
   return stats;
 }
 
+function parseCraftingStations(value: string | null | undefined): string[] {
+  try {
+    const parsed = JSON.parse(value ?? "[]") as unknown;
+    return Array.isArray(parsed) ? parsed.map((entry) => String(entry)) : [];
+  } catch {
+    return [];
+  }
+}
+
 export const campaignsRoute: FastifyPluginAsync = async (app) => {
   app.post("/campaigns", async (request, reply) => {
     const bodyResult = createCampaignBodySchema.safeParse(request.body);
@@ -173,6 +196,22 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
       const sceneStateId = crypto.randomUUID();
       const stats = deriveStartingStats(classRow[0].primaryAttackStat);
       const classId = classRow[0].id;
+      const starterCraftingStations = parseCraftingStations(starterLocation[0].craftingStations);
+      const starterPhase = derivePhase({
+        inCombat: false,
+        locationIsSafe: starterLocation[0].isSafe
+      });
+      const starterAvailableActions = buildAvailableActions({
+        phase: starterPhase,
+        inCombat: false,
+        locationIsSafe: starterLocation[0].isSafe,
+        restEligible: starterLocation[0].restEligible,
+        craftingStations: starterCraftingStations,
+        hasHumanoidCombatTarget: false,
+        companionNameInScene: null
+      });
+      const starterTalkActionLabel =
+        starterAvailableActions.find((entry) => entry.id === "talk")?.label ?? "Speak";
 
       const starterLoadout: Record<
         string,
@@ -230,7 +269,10 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
           locationId: starterLocation[0].id,
           activeEnemiesJson: "[]",
           sceneDescription: "You arrive in Henesys Town.",
-          inCombat: false
+          inCombat: false,
+          phase: starterPhase,
+          availableActionsJson: serializeAvailableActions(starterAvailableActions),
+          talkActionLabel: starterTalkActionLabel
         });
 
         const classStarterItems = starterLoadout[classId] ?? [];
@@ -715,11 +757,43 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
       const [location] =
         scene[0] !== undefined
           ? await db
-              .select({ id: locations.id, name: locations.name, isSafe: locations.isSafe })
+              .select({
+                id: locations.id,
+                name: locations.name,
+                isSafe: locations.isSafe,
+                restEligible: locations.restEligible,
+                craftingStations: locations.craftingStations
+              })
               .from(locations)
               .where(eq(locations.id, scene[0].locationId))
               .limit(1)
           : [];
+      const resolvedPhase =
+        scene[0] !== undefined
+          ? scene[0].phase ??
+            derivePhase({
+              inCombat: scene[0].inCombat,
+              locationIsSafe: location?.isSafe ?? false
+            })
+          : derivePhase({
+              inCombat: false,
+              locationIsSafe: false
+            });
+      const availableActions =
+        scene[0] !== undefined
+          ? buildAvailableActions({
+              phase: resolvedPhase,
+              inCombat: scene[0].inCombat,
+              locationIsSafe: location?.isSafe ?? false,
+              restEligible: location?.restEligible ?? false,
+              craftingStations: parseCraftingStations(location?.craftingStations),
+              hasHumanoidCombatTarget: hasHumanoidCombatTarget(scene[0].activeEnemiesJson),
+              companionNameInScene:
+                companions.find((entry) => entry.isActive)?.npcName ?? null
+            })
+          : [];
+      const talkActionLabel =
+        availableActions.find((entry) => entry.id === "talk")?.label ?? "Talk";
 
       const sceneWithLocation =
         scene[0] === undefined
@@ -727,11 +801,20 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
           : {
               ...scene[0],
               locationName: location?.name ?? scene[0].locationId,
-              locationIsSafe: location?.isSafe ?? false
+              locationIsSafe: location?.isSafe ?? false,
+              locationRestEligible: location?.restEligible ?? false,
+              locationCraftingStations: parseCraftingStations(location?.craftingStations),
+              phase: resolvedPhase,
+              availableActionsJson: serializeAvailableActions(availableActions),
+              talkActionLabel
             };
 
       return reply.status(200).send({
         campaign,
+        active_preset_id: campaign.activePresetId ?? null,
+        phase: resolvedPhase,
+        available_actions: availableActions,
+        talk_action_label: talkActionLabel,
         playerState: player[0] ?? null,
         inventoryItems: inventory,
         unlockedSkills: skills,
@@ -768,6 +851,64 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
     } catch (error) {
       request.log.error(error);
       return reply.status(500).send({ error: "Failed to load campaign state." });
+    }
+  });
+
+  app.patch("/campaigns/:id/active-preset", async (request, reply) => {
+    const paramsResult = campaignIdParamSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+    const bodyResult = activePresetPatchSchema.safeParse(request.body);
+    if (!bodyResult.success) {
+      return reply.status(400).send({ error: bodyResult.error.flatten() });
+    }
+
+    const { id } = paramsResult.data;
+    const requestedPresetId =
+      bodyResult.data.activePresetId !== undefined
+        ? bodyResult.data.activePresetId
+        : (bodyResult.data.active_preset_id ?? undefined);
+    if (requestedPresetId === undefined) {
+      return reply.status(400).send({ error: "activePresetId is required." });
+    }
+
+    try {
+      const [campaign] = await db
+        .select({ id: campaigns.id })
+        .from(campaigns)
+        .where(eq(campaigns.id, id))
+        .limit(1);
+      if (!campaign) {
+        return reply.status(404).send({ error: "Campaign not found." });
+      }
+
+      if (requestedPresetId !== null) {
+        const [preset] = await db
+          .select({ id: promptPresets.id })
+          .from(promptPresets)
+          .where(eq(promptPresets.id, requestedPresetId))
+          .limit(1);
+        if (!preset) {
+          return reply.status(404).send({ error: "Prompt preset not found." });
+        }
+      }
+
+      await db
+        .update(campaigns)
+        .set({
+          activePresetId: requestedPresetId,
+          updatedAt: sql`CURRENT_TIMESTAMP`
+        })
+        .where(eq(campaigns.id, id));
+
+      return reply.status(200).send({
+        campaignId: id,
+        active_preset_id: requestedPresetId
+      });
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to update campaign preset." });
     }
   });
 

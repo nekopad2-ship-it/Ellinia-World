@@ -7,11 +7,13 @@ import {
   campaigns,
   inventoryItems,
   itemTemplates,
+  locations,
   playerState,
   questProgress,
   questTemplates,
   sceneState
 } from "../db/schema.js";
+import { buildAvailableActions, derivePhase, serializeAvailableActions } from "../engine/phase.js";
 
 const valueBodySchema = z.object({
   value: z.number().int()
@@ -125,6 +127,7 @@ export const debugRoute: FastifyPluginAsync = async (app) => {
       const [scene] = await db
         .select({
           id: sceneState.id,
+          locationId: sceneState.locationId,
           activeEnemiesJson: sceneState.activeEnemiesJson
         })
         .from(sceneState)
@@ -154,6 +157,47 @@ export const debugRoute: FastifyPluginAsync = async (app) => {
           inCombat: false
         })
         .where(eq(sceneState.campaignId, campaignId));
+      const [location] = await db
+        .select({
+          isSafe: locations.isSafe,
+          restEligible: locations.restEligible,
+          craftingStations: locations.craftingStations
+        })
+        .from(locations)
+        .where(eq(locations.id, scene.locationId))
+        .limit(1);
+      if (location) {
+        const craftingStations = (() => {
+          try {
+            const parsed = JSON.parse(location.craftingStations ?? "[]") as unknown;
+            return Array.isArray(parsed) ? parsed.map((entry) => String(entry)) : [];
+          } catch {
+            return [];
+          }
+        })();
+        const phase = derivePhase({
+          inCombat: false,
+          locationIsSafe: location.isSafe
+        });
+        const availableActions = buildAvailableActions({
+          phase,
+          inCombat: false,
+          locationIsSafe: location.isSafe,
+          restEligible: location.restEligible,
+          craftingStations,
+          hasHumanoidCombatTarget: false,
+          companionNameInScene: null
+        });
+        await db
+          .update(sceneState)
+          .set({
+            phase,
+            availableActionsJson: serializeAvailableActions(availableActions),
+            talkActionLabel:
+              availableActions.find((entry) => entry.id === "talk")?.label ?? "Talk"
+          })
+          .where(eq(sceneState.campaignId, campaignId));
+      }
 
       return reply.status(200).send({
         success: true,

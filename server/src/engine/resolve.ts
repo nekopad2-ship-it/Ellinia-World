@@ -25,6 +25,7 @@ export type EnemyInstance = {
   damage_base: number;
   damage_stat: AttackStat;
   xp_reward: number;
+  entityType?: "monster" | "npc" | "companion" | "story";
 };
 
 export type InventoryWithTemplate = {
@@ -88,10 +89,14 @@ export type CampaignResolutionState = {
     locationId: string;
     activeEnemiesJson: string;
     inCombat: boolean;
+    phase: "exploration" | "combat" | "town" | "dialogue" | "rest";
+    availableActionsJson: string;
+    talkActionLabel: string;
   };
   location: {
     id: string;
     isSafe: boolean;
+    restEligible: boolean;
     craftingStations: string[];
   };
   knownLocationIds: string[];
@@ -150,6 +155,9 @@ type ResolutionUpdates = {
     activeEnemiesJson: string;
     inCombat: boolean;
     locationId: string;
+    phase: "exploration" | "combat" | "town" | "dialogue" | "rest";
+    availableActionsJson: string;
+    talkActionLabel: string;
   }>;
   inventory: Array<{
     id: string;
@@ -218,7 +226,14 @@ function parseEnemies(activeEnemiesJson: string): EnemyInstance[] {
         attack_bonus: Number(entry.attack_bonus ?? 0),
         damage_base: Number(entry.damage_base ?? 1),
         damage_stat: (entry.damage_stat ?? "none") as AttackStat,
-        xp_reward: Number(entry.xp_reward ?? 0)
+        xp_reward: Number(entry.xp_reward ?? 0),
+        entityType:
+          entry.entityType === "monster" ||
+          entry.entityType === "npc" ||
+          entry.entityType === "companion" ||
+          entry.entityType === "story"
+            ? entry.entityType
+            : undefined
       }));
   } catch {
     return [];
@@ -471,7 +486,7 @@ function pushCompanionAutoActions(
 
 function resolveRest(state: CampaignResolutionState): ResolutionOutput {
   const output = makeBaseOutput(state);
-  if (!state.location.isSafe) {
+  if (!state.location.restEligible) {
     return reject(output, "You cannot rest here — the danger is too present.");
   }
 
@@ -860,7 +875,7 @@ function resolveEquip(state: CampaignResolutionState): ResolutionOutput {
 
 function resolveCraft(state: CampaignResolutionState): ResolutionOutput {
   const output = makeBaseOutput(state);
-  if (state.scene.locationId !== "henesys-town") {
+  if (state.location.craftingStations.length === 0) {
     return reject(output, "There is no crafting station here.");
   }
 
@@ -1204,7 +1219,12 @@ export function resolve(intent: PlayerIntent, state: CampaignResolutionState): R
 export async function persistResolution(
   database: typeof db,
   campaignId: string,
-  resolution: ResolutionOutput
+  resolution: ResolutionOutput,
+  sceneMeta?: {
+    phase?: "exploration" | "combat" | "town" | "dialogue" | "rest";
+    availableActionsJson?: string;
+    talkActionLabel?: string;
+  }
 ) {
   await database.transaction(async (tx) => {
     const playerPatch: Partial<{
@@ -1240,7 +1260,10 @@ export async function persistResolution(
     if (
       resolution.updates.scene.locationId !== undefined ||
       resolution.updates.scene.activeEnemiesJson !== undefined ||
-      resolution.updates.scene.inCombat !== undefined
+      resolution.updates.scene.inCombat !== undefined ||
+      sceneMeta?.phase !== undefined ||
+      sceneMeta?.availableActionsJson !== undefined ||
+      sceneMeta?.talkActionLabel !== undefined
     ) {
       await tx
         .update(sceneState)
@@ -1250,7 +1273,11 @@ export async function persistResolution(
             resolution.updates.scene.activeEnemiesJson ??
             resolution.updatedScene.activeEnemiesJson,
           inCombat:
-            resolution.updates.scene.inCombat ?? resolution.updatedScene.inCombat
+            resolution.updates.scene.inCombat ?? resolution.updatedScene.inCombat,
+          phase: sceneMeta?.phase ?? resolution.updatedScene.phase,
+          availableActionsJson:
+            sceneMeta?.availableActionsJson ?? resolution.updatedScene.availableActionsJson,
+          talkActionLabel: sceneMeta?.talkActionLabel ?? resolution.updatedScene.talkActionLabel
         })
         .where(eq(sceneState.campaignId, campaignId));
     }

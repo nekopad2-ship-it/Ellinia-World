@@ -1,26 +1,49 @@
 import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { HudPanel } from "./HudPanel";
 import { InputArea } from "./InputArea";
 import { QuestBoard } from "./QuestBoard";
 import { StoryFeed } from "./StoryFeed";
 import { DebugPanel } from "./DebugPanel";
-import { PersonaEditor } from "./PersonaEditor";
+import { getCampaignState, getPromptPresets, updateCampaignActivePreset } from "./api";
 import { useGameStore } from "./gameStore";
 
 export default function GameScreen() {
+  const queryClient = useQueryClient();
   const [isQuestBoardOpen, setQuestBoardOpen] = useState(false);
-  const [personaEditorOpen, setPersonaEditorOpen] = useState(false);
   const campaignId = useGameStore((state) => state.campaignId);
+  const campaignState = useGameStore((state) => state.campaignState);
+  const updateCampaignState = useGameStore((state) => state.updateCampaignState);
   const leaveGameToCampaignSelect = useGameStore((state) => state.leaveGameToCampaignSelect);
-  const playerState = useGameStore((state) => state.campaignState?.playerState ?? null);
   const locationId = useGameStore((state) => state.campaignState?.sceneState?.locationId ?? null);
   const campaignName = useGameStore((state) => state.campaignState?.campaign.name ?? "Campaign");
   const controlsDisabled = useGameStore((state) => state.controlsDisabled);
   const isTurnProcessing = useGameStore((state) => state.isTurnProcessing);
   const canVisitQuestBoard = locationId === "adventurers-guild";
+  const activePresetId = campaignState?.active_preset_id ?? null;
+
+  const promptPresetsQuery = useQuery({
+    queryKey: ["settings", "prompt-presets"],
+    queryFn: getPromptPresets,
+    enabled: Boolean(campaignId)
+  });
+  const presetMutation = useMutation({
+    mutationFn: async (nextPresetId: string | null) => {
+      if (!campaignId) throw new Error("No campaign loaded.");
+      await updateCampaignActivePreset(campaignId, nextPresetId);
+    },
+    onSuccess: async () => {
+      if (!campaignId) return;
+      const refreshedState = await queryClient.fetchQuery({
+        queryKey: ["campaign", campaignId],
+        queryFn: () => getCampaignState(campaignId)
+      });
+      updateCampaignState(refreshedState);
+    }
+  });
 
   return (
-    <div style={{ position: 'relative'}}>
+    <div style={{ position: "relative" }}>
       <div style={{ display: "flex", height: "100vh", overflow: "hidden", backgroundColor: "#0B0D12" }}>
         <div
           style={{
@@ -38,13 +61,11 @@ export default function GameScreen() {
         >
           <button
             type="button"
-            onClick={() => setPersonaEditorOpen(true)}
-            className={`flex h-9 w-9 items-center justify-center rounded border bg-[#141820] text-[#E3C98B] transition ${
-              personaEditorOpen ? "border-[#5A4A2A]" : "border-[#2A3140] hover:border-[#5A4A2A]"
-            }`}
-            title="Character Card"
+            disabled
+            className="flex h-9 w-9 items-center justify-center rounded border border-[#2A3140] bg-[#141820] text-[#E3C98B] opacity-60"
+            title="Persona is in right sidebar"
           >
-            ✦
+            P
           </button>
           <button
             type="button"
@@ -52,7 +73,7 @@ export default function GameScreen() {
             className="flex h-9 w-9 items-center justify-center rounded border border-[#2A3140] bg-[#141820] text-[#E3C98B] opacity-60"
             title="Coming Soon"
           >
-            ⚔
+            T
           </button>
           <button
             type="button"
@@ -60,7 +81,7 @@ export default function GameScreen() {
             className="flex h-9 w-9 items-center justify-center rounded border border-[#2A3140] bg-[#141820] text-[#E3C98B] opacity-60"
             title="Coming Soon"
           >
-            ⚙
+            S
           </button>
         </div>
 
@@ -86,6 +107,34 @@ export default function GameScreen() {
                   Visit Quest Board
                 </button>
               ) : null}
+              <div className="mt-3 max-w-[340px]">
+                <p className="mb-1 text-[11px] uppercase tracking-[0.16em] text-[#8E877B]">Prompt Preset</p>
+                <select
+                  value={activePresetId ?? ""}
+                  onChange={(event) => presetMutation.mutate(event.target.value.trim() || null)}
+                  disabled={
+                    !campaignId ||
+                    controlsDisabled ||
+                    isTurnProcessing ||
+                    presetMutation.isPending ||
+                    promptPresetsQuery.isLoading
+                  }
+                  className="w-full rounded border border-[#2A3140] bg-[#141820] px-3 py-2 text-sm text-[#F2EEE6] outline-none"
+                >
+                  <option value="">Default (Hardcoded)</option>
+                  {(promptPresetsQuery.data ?? []).map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.is_default ? `${preset.name} (Default)` : preset.name}
+                    </option>
+                  ))}
+                </select>
+                {presetMutation.error ? (
+                  <p className="mt-1 text-xs text-[#E2A8AD]">{presetMutation.error.message}</p>
+                ) : null}
+                {promptPresetsQuery.error ? (
+                  <p className="mt-1 text-xs text-[#E2A8AD]">Failed to load prompt presets.</p>
+                ) : null}
+              </div>
             </header>
           </div>
 
@@ -117,15 +166,6 @@ export default function GameScreen() {
           campaignId={campaignId}
           open={isQuestBoardOpen}
           onClose={() => setQuestBoardOpen(false)}
-        />
-      ) : null}
-
-      {campaignId ? (
-        <PersonaEditor
-          open={personaEditorOpen}
-          onClose={() => setPersonaEditorOpen(false)}
-          campaignId={campaignId}
-          currentState={playerState}
         />
       ) : null}
 

@@ -97,6 +97,7 @@ export const locations = sqliteTable("locations", {
   name: text("name").notNull(),
   description: text("description").notNull(),
   isSafe: integer("is_safe", { mode: "boolean" }).notNull(),
+  restEligible: integer("rest_eligible", { mode: "boolean" }).notNull().default(false),
   craftingStations: text("crafting_stations"),
   createdAt: text("created_at")
     .default(sql`CURRENT_TIMESTAMP`)
@@ -160,13 +161,53 @@ export const characterCards = sqliteTable("character_cards", {
     .notNull()
 });
 
+export const promptPresets = sqliteTable("prompt_presets", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  systemPrompt: text("system_prompt").notNull(),
+  instructionFormat: text("instruction_format").notNull().default(""),
+  isDefault: integer("is_default", { mode: "boolean" }).notNull().default(false),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull(),
+  updatedAt: text("updated_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
 export const campaigns = sqliteTable("campaigns", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
+  activePresetId: text("active_preset_id").references(() => promptPresets.id),
   starred: integer("starred", { mode: "boolean" }).notNull().default(false),
   createdAt: text("created_at")
     .default(sql`CURRENT_TIMESTAMP`)
     .notNull(),
+  updatedAt: text("updated_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const apiProviders = sqliteTable("api_providers", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  baseUrl: text("base_url").notNull(),
+  providerType: text("provider_type", {
+    enum: ["nanogpt", "openai", "openrouter", "custom"]
+  }).notNull(),
+  apiKeyEnvVar: text("api_key_env_var").notNull(),
+  modelsEndpoint: text("models_endpoint").notNull(),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull(),
+  updatedAt: text("updated_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
+export const appSettings = sqliteTable("app_settings", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
   updatedAt: text("updated_at")
     .default(sql`CURRENT_TIMESTAMP`)
     .notNull()
@@ -306,6 +347,13 @@ export const sceneState = sqliteTable("scene_state", {
   activeEnemiesJson: text("active_enemies_json").notNull(),
   sceneDescription: text("scene_description").notNull(),
   inCombat: integer("in_combat", { mode: "boolean" }).notNull(),
+  phase: text("phase", {
+    enum: ["exploration", "combat", "town", "dialogue", "rest"]
+  })
+    .notNull()
+    .default("town"),
+  availableActionsJson: text("available_actions_json").notNull().default("[]"),
+  talkActionLabel: text("talk_action_label").notNull().default("Talk"),
   updatedAt: text("updated_at")
     .default(sql`CURRENT_TIMESTAMP`)
     .notNull()

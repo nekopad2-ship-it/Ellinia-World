@@ -59,9 +59,28 @@ export type CampaignState = {
   campaign: {
     id: string;
     name: string;
+    activePresetId?: string | null;
     createdAt: string;
     updatedAt: string;
   };
+  active_preset_id?: string | null;
+  phase?: "exploration" | "combat" | "town" | "dialogue" | "rest";
+  available_actions?: Array<{
+    id:
+      | "attack"
+      | "guard"
+      | "run"
+      | "hide"
+      | "use-item"
+      | "use-skill"
+      | "talk"
+      | "travel"
+      | "craft"
+      | "rest"
+      | "inspect";
+    label: string;
+  }>;
+  talk_action_label?: string;
   playerState: {
     id: string;
     campaignId: string;
@@ -123,9 +142,14 @@ export type CampaignState = {
     locationId: string;
     locationName?: string;
     locationIsSafe?: boolean;
+    locationRestEligible?: boolean;
+    locationCraftingStations?: string[];
     activeEnemiesJson: string;
     sceneDescription: string;
     inCombat: boolean;
+    phase?: "exploration" | "combat" | "town" | "dialogue" | "rest";
+    availableActionsJson?: string;
+    talkActionLabel?: string;
   } | null;
   turnHistory: Array<{
     id: string;
@@ -263,6 +287,34 @@ export type CharacterCardRecord = {
   sourceType: "seeded" | "user-created";
   createdAt: string;
   updatedAt: string;
+};
+
+export type ApiProviderRecord = {
+  id: string;
+  name: string;
+  base_url: string;
+  provider_type: "nanogpt" | "openai" | "openrouter" | "custom";
+  api_key_env_var: string;
+  models_endpoint: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type RuntimeSettingsRecord = {
+  narrator_provider_id: string | null;
+  narrator_model: string | null;
+  extractor_provider_id: string | null;
+  extractor_model: string | null;
+};
+
+export type PromptPresetRecord = {
+  id: string;
+  name: string;
+  system_prompt: string;
+  instruction_format: string;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
 };
 
 function deriveApiErrorMessage(payload: unknown, status: number): string {
@@ -517,6 +569,127 @@ export async function getCraftingRecipes(campaignId: string): Promise<RecipeTemp
 
 export function getCampaignState(campaignId: string) {
   return fetchJson<CampaignState>(`/campaigns/${campaignId}`);
+}
+
+export function getApiProviders() {
+  return fetchJson<ApiProviderRecord[]>("/api/settings/providers");
+}
+
+export function createApiProvider(body: {
+  name: string;
+  baseUrl: string;
+  providerType: "nanogpt" | "openai" | "openrouter" | "custom";
+  apiKeyEnvVar: string;
+  modelsEndpoint?: string;
+}) {
+  return fetchJson<ApiProviderRecord>("/api/settings/providers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+}
+
+export function updateApiProvider(
+  providerId: string,
+  body: {
+    name: string;
+    baseUrl: string;
+    providerType: "nanogpt" | "openai" | "openrouter" | "custom";
+    apiKeyEnvVar: string;
+    modelsEndpoint?: string;
+  }
+) {
+  return fetchJson<ApiProviderRecord>(`/api/settings/providers/${providerId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+}
+
+export function deleteApiProvider(providerId: string) {
+  return fetchJson<{ success: boolean }>(`/api/settings/providers/${providerId}`, {
+    method: "DELETE"
+  });
+}
+
+export function getProviderModels(providerId: string) {
+  return fetchJson<{
+    provider_id: string;
+    cached: boolean;
+    models: string[];
+  }>(`/api/settings/providers/${providerId}/models`);
+}
+
+export function getRuntimeSettings() {
+  return fetchJson<RuntimeSettingsRecord>("/api/settings");
+}
+
+export function patchRuntimeSettings(
+  body: Partial<{
+    narrator_provider_id: string | null;
+    narrator_model: string | null;
+    extractor_provider_id: string | null;
+    extractor_model: string | null;
+  }>
+) {
+  return fetchJson<RuntimeSettingsRecord>("/api/settings", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+}
+
+export function getPromptPresets() {
+  return fetchJson<PromptPresetRecord[]>("/api/presets");
+}
+
+export function createPromptPreset(body: {
+  name: string;
+  systemPrompt: string;
+  instructionFormat?: string;
+  isDefault?: boolean;
+}) {
+  return fetchJson<PromptPresetRecord>("/api/presets", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+}
+
+export function updatePromptPreset(
+  presetId: string,
+  body: Partial<{
+    name: string;
+    systemPrompt: string;
+    instructionFormat: string;
+    isDefault: boolean;
+  }>
+) {
+  return fetchJson<PromptPresetRecord>(`/api/presets/${presetId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+}
+
+export function setDefaultPromptPreset(presetId: string) {
+  return fetchJson<PromptPresetRecord>(`/api/presets/${presetId}/default`, {
+    method: "POST"
+  });
+}
+
+export function deletePromptPreset(presetId: string) {
+  return fetchJson<{ success: boolean }>(`/api/presets/${presetId}`, {
+    method: "DELETE"
+  });
+}
+
+export function importStPromptPreset(payload: unknown) {
+  return fetchJson<PromptPresetRecord>("/api/presets/import-st", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
 }
 
 export function getCharacterCards() {
@@ -896,6 +1069,20 @@ export async function updatePersona(
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch)
+  });
+}
+
+export async function updateCampaignActivePreset(
+  campaignId: string,
+  activePresetId: string | null
+): Promise<{
+  campaignId: string;
+  active_preset_id: string | null;
+}> {
+  return fetchJson(`/campaigns/${campaignId}/active-preset`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ activePresetId })
   });
 }
 

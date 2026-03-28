@@ -65,13 +65,52 @@ export async function ensureSchemaExtensions() {
     )
   `));
 
+  await db.run(sql.raw(`
+    CREATE TABLE IF NOT EXISTS api_providers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      base_url TEXT NOT NULL,
+      provider_type TEXT NOT NULL,
+      api_key_env_var TEXT NOT NULL,
+      models_endpoint TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL
+    )
+  `));
+
+  await db.run(sql.raw(`
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL
+    )
+  `));
+
+  await db.run(sql.raw(`
+    CREATE TABLE IF NOT EXISTS prompt_presets (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      system_prompt TEXT NOT NULL,
+      instruction_format TEXT NOT NULL DEFAULT '',
+      is_default INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL
+    )
+  `));
+
   await db.run(
     sql.raw(
       "ALTER TABLE locations ADD COLUMN crafting_stations TEXT NOT NULL DEFAULT '[]'"
     )
   ).catch(() => undefined);
   await db.run(
+    sql.raw("ALTER TABLE locations ADD COLUMN rest_eligible INTEGER NOT NULL DEFAULT 0")
+  ).catch(() => undefined);
+  await db.run(
     sql.raw("ALTER TABLE campaigns ADD COLUMN starred INTEGER NOT NULL DEFAULT 0")
+  ).catch(() => undefined);
+  await db.run(
+    sql.raw("ALTER TABLE campaigns ADD COLUMN active_preset_id TEXT")
   ).catch(() => undefined);
   await db.run(sql.raw("ALTER TABLE player_state ADD COLUMN portrait_path TEXT")).catch(
     () => undefined
@@ -130,6 +169,31 @@ export async function ensureSchemaExtensions() {
       UPDATE recipe_templates
       SET description = 'A crafted item.'
       WHERE description IS NULL OR description = ''
+    `)
+  ).catch(() => undefined);
+  await db.run(
+    sql.raw(
+      "ALTER TABLE scene_state ADD COLUMN phase TEXT NOT NULL DEFAULT 'town'"
+    )
+  ).catch(() => undefined);
+  await db.run(
+    sql.raw(
+      "ALTER TABLE scene_state ADD COLUMN available_actions_json TEXT NOT NULL DEFAULT '[]'"
+    )
+  ).catch(() => undefined);
+  await db.run(
+    sql.raw(
+      "ALTER TABLE scene_state ADD COLUMN talk_action_label TEXT NOT NULL DEFAULT 'Talk'"
+    )
+  ).catch(() => undefined);
+
+  await db.run(
+    sql.raw(`
+      UPDATE locations
+      SET rest_eligible = CASE
+        WHEN id IN ('henesys-town') THEN 1
+        ELSE coalesce(rest_eligible, 0)
+      END
     `)
   ).catch(() => undefined);
 }

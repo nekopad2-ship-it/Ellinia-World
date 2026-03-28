@@ -1,4 +1,4 @@
-import { KeyboardEvent, useState } from "react";
+import { KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { PlayerIntent } from "@ellinia/shared";
 import {
@@ -12,15 +12,61 @@ import {
 import { useGameStore } from "./gameStore";
 import { isAbortError, useStream } from "../hooks/useStream";
 
-const quickActions: Array<{ label: string; actionType: PlayerIntent["actionType"] }> = [
-  { label: "Attack", actionType: "attack" },
-  { label: "Guard", actionType: "inspect" },
-  { label: "Run", actionType: "run" },
-  { label: "Hide", actionType: "hide" },
-  { label: "Rest", actionType: "rest" },
-  { label: "Use Item", actionType: "use-item" },
-  { label: "Talk", actionType: "talk" }
-];
+type ActionBarAction = {
+  id:
+    | "attack"
+    | "guard"
+    | "run"
+    | "hide"
+    | "use-item"
+    | "use-skill"
+    | "talk"
+    | "travel"
+    | "craft"
+    | "rest"
+    | "inspect";
+  label: string;
+};
+
+const fallbackActionsByPhase: Record<
+  "exploration" | "combat" | "town" | "dialogue" | "rest",
+  ActionBarAction[]
+> = {
+  exploration: [
+    { id: "travel", label: "Travel" },
+    { id: "attack", label: "Attack" },
+    { id: "use-item", label: "Use Item" },
+    { id: "inspect", label: "Inspect" },
+    { id: "hide", label: "Hide" }
+  ],
+  combat: [
+    { id: "attack", label: "Attack" },
+    { id: "guard", label: "Guard" },
+    { id: "run", label: "Run" },
+    { id: "hide", label: "Hide" },
+    { id: "use-item", label: "Use Item" },
+    { id: "talk", label: "Negotiate" }
+  ],
+  town: [
+    { id: "talk", label: "Speak" },
+    { id: "travel", label: "Travel" },
+    { id: "use-item", label: "Use Item" },
+    { id: "inspect", label: "Inspect" }
+  ],
+  dialogue: [
+    { id: "talk", label: "Talk" },
+    { id: "travel", label: "Travel" },
+    { id: "use-item", label: "Use Item" },
+    { id: "inspect", label: "Inspect" }
+  ],
+  rest: [
+    { id: "rest", label: "Rest" },
+    { id: "talk", label: "Speak" },
+    { id: "travel", label: "Travel" },
+    { id: "use-item", label: "Use Item" },
+    { id: "inspect", label: "Inspect" }
+  ]
+};
 
 const travelLocations = [
   { id: "henesys-town", label: "Henesys Town" },
@@ -70,7 +116,35 @@ export function InputArea() {
   const firstEnemy = activeEnemies[0];
   const inCombat = Boolean(scene?.inCombat);
   const isSafeLocation = Boolean(scene?.locationIsSafe);
-  const canSearchForEnemies = !inCombat && !isSafeLocation && Boolean(scene?.locationId);
+  const inferredPhase = ((): "exploration" | "combat" | "town" | "dialogue" | "rest" => {
+    if (inCombat) return "combat";
+    if (isSafeLocation) return "town";
+    return "exploration";
+  })();
+  const phase = campaignState?.phase ?? inferredPhase;
+  const availableActions = useMemo(() => {
+    const fromCampaign = campaignState?.available_actions;
+    if (fromCampaign && fromCampaign.length > 0) {
+      return fromCampaign as ActionBarAction[];
+    }
+    return fallbackActionsByPhase[phase];
+  }, [campaignState?.available_actions, phase]);
+  const quickActionButtons = availableActions.filter((action) => action.id !== "travel");
+  const canTravel = availableActions.some((action) => action.id === "travel");
+  const canSearchForEnemies =
+    !inCombat &&
+    !isSafeLocation &&
+    Boolean(scene?.locationId) &&
+    availableActions.some((action) => action.id === "attack");
+  const previousPhaseRef = useRef<string | null>(null);
+  const [phaseTransitionKey, setPhaseTransitionKey] = useState(0);
+
+  useEffect(() => {
+    if (previousPhaseRef.current && previousPhaseRef.current !== phase) {
+      setPhaseTransitionKey((value) => value + 1);
+    }
+    previousPhaseRef.current = phase;
+  }, [phase]);
   const refreshCampaignState = async () => {
     if (!campaignId) return;
     const refreshedState = await queryClient.fetchQuery({
@@ -266,27 +340,30 @@ export function InputArea() {
     });
   };
 
-  const onQuickAction = (actionType: PlayerIntent["actionType"], label: string) => {
+  const onQuickAction = (action: ActionBarAction) => {
     if (controlsDisabled) return;
-    if (actionType === "attack") {
-      if (!inCombat || !firstEnemy) return;
+    if (action.id === "travel") return;
+
+    if (action.id === "attack") {
       submitIntent({
         source: "button",
         actionType: "attack",
-        targetId: firstEnemy.instanceId,
+        targetId: firstEnemy?.instanceId ?? null,
         itemId: null,
-        rawText: `Attack ${firstEnemy.name}`,
+        rawText: firstEnemy ? `Attack ${firstEnemy.name}` : "Attack",
         inputMode: "act"
       });
       return;
     }
+    const actionType: PlayerIntent["actionType"] =
+      action.id === "guard" ? "inspect" : (action.id as PlayerIntent["actionType"]);
 
     submitIntent({
       source: "button",
       actionType,
       targetId: null,
       itemId: null,
-      rawText: label,
+      rawText: action.label,
       inputMode: "act"
     });
   };
@@ -308,18 +385,13 @@ export function InputArea() {
       <div className="mx-auto p-4">
       <div className="mb-3 rounded-lg border border-[#2A3140] bg-[#141820] p-3">
         <p className="ell-kicker mb-2">Actions</p>
-        <div className="flex flex-wrap gap-2">
-          {quickActions.map((action) => (
+        <div key={`${phase}-${phaseTransitionKey}`} className="ell-phase-transition flex flex-wrap gap-2">
+          {quickActionButtons.map((action) => (
             <button
-              key={action.label}
+              key={`${action.id}-${action.label}`}
               type="button"
-              onClick={() => onQuickAction(action.actionType, action.label)}
-              disabled={
-                controlsDisabled ||
-                isTurnProcessing ||
-                (action.actionType === "attack" && !inCombat)
-              }
-              title={action.actionType === "attack" && !inCombat ? "No enemies to attack." : undefined}
+              onClick={() => onQuickAction(action)}
+              disabled={controlsDisabled || isTurnProcessing}
               className="ell-btn-secondary px-3 py-1.5 text-xs font-medium uppercase tracking-wide disabled:cursor-not-allowed disabled:opacity-50"
             >
               {action.label}
@@ -328,25 +400,27 @@ export function InputArea() {
         </div>
       </div>
 
-      <div className="mb-3 rounded-lg border border-[#2A3140] bg-[#141820] p-3">
-        <p className="ell-kicker mb-2">Travel</p>
-        <div className="flex flex-wrap gap-2">
-          {travelLocations.map((location) => (
-            <button
-              key={location.id}
-              type="button"
-              onClick={() => onTravel(location.id)}
-              disabled={
-                controlsDisabled || isTurnProcessing || inCombat
-              }
-              title={inCombat ? "You cannot travel during combat" : undefined}
-              className="ell-btn-secondary px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {location.label}
-            </button>
-          ))}
+      {canTravel ? (
+        <div className="mb-3 rounded-lg border border-[#2A3140] bg-[#141820] p-3">
+          <p className="ell-kicker mb-2">Travel</p>
+          <div className="flex flex-wrap gap-2">
+            {travelLocations.map((location) => (
+              <button
+                key={location.id}
+                type="button"
+                onClick={() => onTravel(location.id)}
+                disabled={
+                  controlsDisabled || isTurnProcessing || inCombat
+                }
+                title={inCombat ? "You cannot travel during combat" : undefined}
+                className="ell-btn-secondary px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {location.label}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      ) : null}
 
       {canSearchForEnemies ? (
         <div className="mb-3 rounded-lg border border-[#2A3140] bg-[#141820] p-3">

@@ -20,6 +20,7 @@ import {
   inventoryItems,
   itemTemplates,
   locations,
+  monsterTemplates,
   npcTemplates,
   playerState,
   questProgress,
@@ -32,13 +33,21 @@ import {
 } from "../db/schema.js";
 import { narrateStream } from "../llm/narrate.js";
 import { persistResolution, resolve } from "../engine/resolve.js";
+import {
+  buildAvailableActions,
+  derivePhase,
+  hasHumanoidCombatTarget,
+  serializeAvailableActions,
+  type AvailableAction,
+  type CampaignPhase
+} from "../engine/phase.js";
+import { locationEnemyPools, pickRandom } from "../engine/locationEnemyPools.js";
 import { routeTurn } from "../llm/turnRouter.js";
 import { chooseSpeaker } from "../llm/speakerGovernance.js";
 import { buildMemoryContext, rollSummaryText } from "../llm/memoryStack.js";
 import { buildTurnMetadata, stringifyMetadata } from "../llm/chatMetadata.js";
 import { finalizeLatestWriterVariantGroup } from "../llm/writerVariants.js";
-
-const DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
+import { getRuntimeLlmConfig } from "../llm/providerRuntime.js";
 
 type ExtractionOutput = {
   actionType: string;
@@ -50,6 +59,62 @@ type ExtractionOutput = {
 type LocationReference = {
   id: string;
   name: string;
+  isSafe: boolean;
+  restEligible: boolean;
+  craftingStations: string | null;
+};
+
+type CombatBootstrapNpcRow = {
+  id: string;
+  name: string;
+  hp: number;
+  ac: number;
+  classAttackBonus: number;
+  classId: string;
+};
+
+type CombatBootstrapCompanionRow = {
+  id: string;
+  npcTemplateId: string;
+  name: string;
+  hpCurrent: number;
+  hpMax: number;
+  ac: number;
+  classAttackBonus: number;
+  classId: string;
+};
+
+type CombatBootstrapMonsterRow = {
+  id: string;
+  name: string;
+  hp: number;
+  ac: number;
+  attackBonus: number;
+  damageBase: number;
+  damageStat: "str" | "dex" | "int" | "wis" | "none";
+  xpReward: number;
+};
+
+type ActionStateForSceneArgs = {
+  scene: {
+    inCombat: boolean;
+    activeEnemiesJson: string;
+  };
+  location: {
+    isSafe: boolean;
+    restEligible: boolean;
+    craftingStations: string[];
+  };
+  routeResolvedMode?: TurnRouteResult["resolvedMode"] | null;
+  actionType?: string | null;
+  restSucceeded?: boolean;
+  companionNameInScene: string | null;
+};
+
+type SceneActionState = {
+  phase: CampaignPhase;
+  availableActions: AvailableAction[];
+  talkActionLabel: string;
 };
 
 type TurnDonePayload = {
@@ -230,6 +295,242 @@ function resolveCanonicalTravelTargetId(args: {
   return null;
 }
 
+function parseCraftingStationsJson(value: string | null | undefined): string[] {
+  try {
+    const parsed = JSON.parse(value ?? "[]") as unknown;
+    return Array.isArray(parsed) ? parsed.map((entry) => String(entry)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseSceneEnemiesJson(activeEnemiesJson: string): Array<{
+  instanceId: string;
+  templateId: string;
+  name: string;
+  hp_current: number;
+  hp_max: number;
+  ac: number;
+  attack_bonus: number;
+  damage_base: number;
+  damage_stat: "str" | "dex" | "int" | "wis" | "none";
+  xp_reward: number;
+  entityType?: "monster" | "npc" | "companion" | "story";
+}> {
+  try {
+    const parsed = JSON.parse(activeEnemiesJson) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((entry) => {
+      const row = entry as Record<string, unknown>;
+      const entityType =
+        row.entityType === "monster" ||
+        row.entityType === "npc" ||
+        row.entityType === "companion" ||
+        row.entityType === "story"
+          ? row.entityType
+          : undefined;
+      return {
+        instanceId: String(row.instanceId ?? crypto.randomUUID()),
+        templateId: String(row.templateId ?? ""),
+        name: String(row.name ?? "Enemy"),
+        hp_current: Number(row.hp_current ?? 1),
+        hp_max: Number(row.hp_max ?? 1),
+        ac: Number(row.ac ?? 10),
+        attack_bonus: Number(row.attack_bonus ?? 0),
+        damage_base: Number(row.damage_base ?? 1),
+        damage_stat: (row.damage_stat ?? "str") as "str" | "dex" | "int" | "wis" | "none",
+        xp_reward: Number(row.xp_reward ?? 0),
+        entityType
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+function buildActionStateForScene(args: ActionStateForSceneArgs): SceneActionState {
+  const phase = derivePhase({
+    inCombat: args.scene.inCombat,
+    locationIsSafe: args.location.isSafe,
+    routeResolvedMode: args.routeResolvedMode ?? null,
+    actionType: args.actionType ?? null,
+    restSucceeded: args.restSucceeded
+  });
+  const availableActions = buildAvailableActions({
+    phase,
+    inCombat: args.scene.inCombat,
+    locationIsSafe: args.location.isSafe,
+    restEligible: args.location.restEligible,
+    craftingStations: args.location.craftingStations,
+    hasHumanoidCombatTarget: hasHumanoidCombatTarget(args.scene.activeEnemiesJson),
+    companionNameInScene: args.companionNameInScene
+  });
+  return {
+    phase,
+    availableActions,
+    talkActionLabel: availableActions.find((entry) => entry.id === "talk")?.label ?? "Talk"
+  };
+}
+
+function canonicalizeEntityText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/['’`]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function enemyFromMonster(template: CombatBootstrapMonsterRow) {
+  return {
+    instanceId: crypto.randomUUID(),
+    templateId: template.id,
+    name: template.name,
+    hp_current: template.hp,
+    hp_max: template.hp,
+    ac: template.ac,
+    attack_bonus: template.attackBonus,
+    damage_base: template.damageBase,
+    damage_stat: template.damageStat,
+    xp_reward: template.xpReward,
+    entityType: "monster" as const
+  };
+}
+
+function enemyFromNpc(row: CombatBootstrapNpcRow) {
+  return {
+    instanceId: crypto.randomUUID(),
+    templateId: `npc:${row.id}`,
+    name: row.name,
+    hp_current: row.hp,
+    hp_max: row.hp,
+    ac: row.ac,
+    attack_bonus: row.classAttackBonus,
+    damage_base: 4,
+    damage_stat: row.classId === "wizard" || row.classId === "alchemist" ? "int" : "str",
+    xp_reward: 0,
+    entityType: "npc" as const
+  };
+}
+
+function enemyFromCompanion(row: CombatBootstrapCompanionRow) {
+  return {
+    instanceId: crypto.randomUUID(),
+    templateId: `companion:${row.npcTemplateId}`,
+    name: row.name,
+    hp_current: row.hpCurrent,
+    hp_max: row.hpMax,
+    ac: row.ac,
+    attack_bonus: row.classAttackBonus,
+    damage_base: row.classId === "rogue" ? 5 : 3,
+    damage_stat: row.classId === "wizard" || row.classId === "alchemist" ? "int" : "str",
+    xp_reward: 0,
+    entityType: "companion" as const
+  };
+}
+
+function bootstrapAttackCombat(args: {
+  intent: {
+    actionType: string;
+    targetId: string | null;
+    rawText?: string | null;
+  };
+  scene: {
+    inCombat: boolean;
+    locationId: string;
+    activeEnemiesJson: string;
+  };
+  monsters: CombatBootstrapMonsterRow[];
+  npcs: CombatBootstrapNpcRow[];
+  companions: CombatBootstrapCompanionRow[];
+}): {
+  scene: {
+    inCombat: boolean;
+    locationId: string;
+    activeEnemiesJson: string;
+  };
+  targetId: string | null;
+} {
+  if (args.intent.actionType !== "attack") {
+    return {
+      scene: args.scene,
+      targetId: args.intent.targetId
+    };
+  }
+
+  const existingEnemies = parseSceneEnemiesJson(args.scene.activeEnemiesJson);
+  if (args.scene.inCombat) {
+    return {
+      scene: args.scene,
+      targetId: args.intent.targetId ?? existingEnemies[0]?.instanceId ?? null
+    };
+  }
+
+  const byTargetId = (() => {
+    const targetId = args.intent.targetId;
+    if (!targetId) return null;
+
+    const companion =
+      args.companions.find((entry) => entry.id === targetId) ??
+      args.companions.find((entry) => entry.npcTemplateId === targetId);
+    if (companion) return enemyFromCompanion(companion);
+
+    const npc = args.npcs.find((entry) => entry.id === targetId);
+    if (npc) return enemyFromNpc(npc);
+
+    const monster = args.monsters.find((entry) => entry.id === targetId);
+    if (monster) return enemyFromMonster(monster);
+
+    return null;
+  })();
+
+  const byRawText = (() => {
+    const rawText = canonicalizeEntityText(args.intent.rawText ?? "");
+    if (!rawText) return null;
+
+    const companion = args.companions.find((entry) =>
+      rawText.includes(canonicalizeEntityText(entry.name))
+    );
+    if (companion) return enemyFromCompanion(companion);
+
+    const npc = args.npcs.find((entry) => rawText.includes(canonicalizeEntityText(entry.name)));
+    if (npc) return enemyFromNpc(npc);
+
+    const monster = args.monsters.find((entry) =>
+      rawText.includes(canonicalizeEntityText(entry.name))
+    );
+    if (monster) return enemyFromMonster(monster);
+
+    return null;
+  })();
+
+  const fallbackMonster = (() => {
+    const pool = locationEnemyPools[args.scene.locationId] ?? [];
+    if (pool.length === 0) return null;
+    const selectedMonsterIds = pickRandom(pool, 1);
+    const selectedMonsterId = selectedMonsterIds[0];
+    if (!selectedMonsterId) return null;
+    const monster = args.monsters.find((entry) => entry.id === selectedMonsterId);
+    return monster ? enemyFromMonster(monster) : null;
+  })();
+
+  const combatant = byTargetId ?? byRawText ?? fallbackMonster;
+  if (!combatant) {
+    return {
+      scene: args.scene,
+      targetId: args.intent.targetId
+    };
+  }
+
+  return {
+    scene: {
+      ...args.scene,
+      inCombat: true,
+      activeEnemiesJson: JSON.stringify([combatant])
+    },
+    targetId: combatant.instanceId
+  };
+}
+
 async function writeTurnTranscript(args: {
   campaignId: string;
   turnNumber: number | null;
@@ -298,8 +599,8 @@ async function extractIntentFromFreeform(args: {
   inventoryItems: Array<{ id: string; name: string }>;
   locations: LocationReference[];
 }): Promise<ExtractionOutput | null> {
-  const apiKey = process.env.DEEPSEEK_API_KEY;
-  if (!apiKey) return null;
+  const runtime = await getRuntimeLlmConfig("extractor").catch(() => null);
+  if (!runtime) return null;
 
   const prompt = `[SYSTEM]
 You are a game action parser for Ellinia RPG.
@@ -338,14 +639,14 @@ If you cannot confidently parse an action, return:
 }
 For travel actions, use a canonical location id from [AVAILABLE LOCATIONS] as targetId when possible.`;
 
-  const response = await fetch(DEEPSEEK_URL, {
+  const response = await fetch(runtime.chatCompletionsUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`
+      Authorization: `Bearer ${runtime.apiKey}`
     },
     body: JSON.stringify({
-      model: "deepseek-chat",
+      model: runtime.model,
       messages: [{ role: "user", content: prompt }],
       max_tokens: 180,
       temperature: 0.2,
@@ -449,6 +750,7 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
       activeNarrationAbortController = abortController;
       try {
         return await narrateStream(args.narrationRequest, {
+          campaignId: id,
           signal: abortController.signal,
           onToken: (token) => {
             if (!token) return;
@@ -520,9 +822,13 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
       const locationRows = await db
         .select({
           id: locations.id,
-          name: locations.name
+          name: locations.name,
+          isSafe: locations.isSafe,
+          restEligible: locations.restEligible,
+          craftingStations: locations.craftingStations
         })
         .from(locations);
+      const locationById = new Map(locationRows.map((entry) => [entry.id, entry]));
 
       const inventory = await db
         .select({
@@ -646,6 +952,32 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         .innerJoin(classTemplates, eq(npcTemplates.classId, classTemplates.id))
         .where(and(eq(companionState.campaignId, id), eq(companionState.isActive, true)));
 
+      const npcCombatRows = await db
+        .select({
+          id: npcTemplates.id,
+          name: npcTemplates.name,
+          hp: npcTemplates.hp,
+          ac: npcTemplates.ac,
+          classAttackBonus: classTemplates.attackBonus,
+          classId: classTemplates.id
+        })
+        .from(npcTemplates)
+        .innerJoin(classTemplates, eq(npcTemplates.classId, classTemplates.id))
+        .where(eq(npcTemplates.isCompanion, false));
+
+      const monsterCombatRows = await db
+        .select({
+          id: monsterTemplates.id,
+          name: monsterTemplates.name,
+          hp: monsterTemplates.hp,
+          ac: monsterTemplates.ac,
+          attackBonus: monsterTemplates.attackBonus,
+          damageBase: monsterTemplates.damageBase,
+          damageStat: monsterTemplates.damageStat,
+          xpReward: monsterTemplates.xpReward
+        })
+        .from(monsterTemplates);
+
       const [activeCharacterRow] = await db
         .select({
           id: characterCards.id,
@@ -695,6 +1027,12 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
           isActive: companion.isActive
         }))
       });
+      const locationActionContext = {
+        isSafe: location.isSafe,
+        restEligible: location.restEligible,
+        craftingStations: parseCraftingStationsJson(location.craftingStations)
+      };
+      const primaryCompanionName = companions[0]?.name ?? null;
 
       if (player.hpCurrent <= 0) {
         await db
@@ -850,6 +1188,23 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
             rollingSummaryTurn: rollingSummaryRow?.basedOnTurnNumber ?? null
           }
         });
+        const conversationActionState = buildActionStateForScene({
+          scene,
+          location: locationActionContext,
+          routeResolvedMode: "conversation",
+          actionType: intent.actionType,
+          companionNameInScene: primaryCompanionName
+        });
+        await db
+          .update(sceneState)
+          .set({
+            phase: conversationActionState.phase,
+            availableActionsJson: serializeAvailableActions(
+              conversationActionState.availableActions
+            ),
+            talkActionLabel: conversationActionState.talkActionLabel
+          })
+          .where(eq(sceneState.campaignId, id));
 
         return finalizeTurnResponse({
           resolvedResult: toBaseResolvedResult(),
@@ -894,15 +1249,34 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
       }
 
       if (intent.source === "freeform-ai" && intent.rawText?.trim()) {
+        const freeformNearbyEntities = scene.inCombat
+          ? activeEnemies.map((enemy) => ({
+              id: enemy.instanceId,
+              name: enemy.name
+            }))
+          : [
+              ...companions.map((companion) => ({
+                id: companion.npcTemplateId,
+                name: companion.name
+              })),
+              ...npcCombatRows.map((npc) => ({
+                id: npc.id,
+                name: npc.name
+              })),
+              ...(() => {
+                const pool = locationEnemyPools[scene.locationId] ?? [];
+                return pool
+                  .map((monsterId) => monsterCombatRows.find((monster) => monster.id === monsterId))
+                  .filter((monster): monster is CombatBootstrapMonsterRow => Boolean(monster))
+                  .map((monster) => ({
+                    id: monster.id,
+                    name: monster.name
+                  }));
+              })()
+            ];
         const extracted = await extractIntentFromFreeform({
           rawText: intent.rawText,
-          nearbyEntities:
-            scene.inCombat
-              ? activeEnemies.map((enemy) => ({
-                  id: enemy.instanceId,
-                  name: enemy.name
-                }))
-              : [],
+          nearbyEntities: freeformNearbyEntities,
           inventoryItems: inventory.map((item) => ({
             id: item.itemTemplateId,
             name: item.name
@@ -971,6 +1345,33 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
           targetId: canonicalTravelTargetId
         };
       }
+      const attackBootstrap = bootstrapAttackCombat({
+        intent: effectiveIntent,
+        scene,
+        monsters: monsterCombatRows,
+        npcs: npcCombatRows,
+        companions: companions.map((companion) => ({
+          id: companion.id,
+          npcTemplateId: companion.npcTemplateId,
+          name: companion.name,
+          hpCurrent: companion.hpCurrent,
+          hpMax: companion.hpMax,
+          ac: companion.ac,
+          classAttackBonus: companion.classAttackBonus,
+          classId: companion.classId
+        }))
+      });
+      const sceneForResolution = {
+        ...scene,
+        inCombat: attackBootstrap.scene.inCombat,
+        activeEnemiesJson: attackBootstrap.scene.activeEnemiesJson
+      };
+      if (effectiveIntent.actionType === "attack") {
+        effectiveIntent = {
+          ...effectiveIntent,
+          targetId: attackBootstrap.targetId
+        };
+      }
 
       const resolution = resolve(effectiveIntent, {
         campaignId: id,
@@ -978,16 +1379,11 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         intent: effectiveIntent,
         player,
         classTemplate,
-        scene,
+        scene: sceneForResolution,
         location: {
           ...location,
-          craftingStations: (() => {
-            try {
-              return JSON.parse(location.craftingStations ?? "[]") as string[];
-            } catch {
-              return [];
-            }
-          })()
+          restEligible: location.restEligible,
+          craftingStations: locationActionContext.craftingStations
         },
         knownLocationIds: locationRows.map((locationRow) => locationRow.id),
         inventory,
@@ -1014,8 +1410,31 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
           damageBase: companion.classId === "rogue" ? 5 : 0
         }))
       });
+      const resolvedLocationRecord =
+        locationById.get(resolution.updatedScene.locationId) ?? location;
+      const resolvedActionState = buildActionStateForScene({
+        scene: {
+          inCombat: resolution.updatedScene.inCombat,
+          activeEnemiesJson: resolution.updatedScene.activeEnemiesJson
+        },
+        location: {
+          isSafe: resolvedLocationRecord.isSafe,
+          restEligible: resolvedLocationRecord.restEligible,
+          craftingStations: parseCraftingStationsJson(resolvedLocationRecord.craftingStations)
+        },
+        routeResolvedMode: routeResult.resolvedMode,
+        actionType: effectiveIntent.actionType,
+        restSucceeded:
+          effectiveIntent.actionType === "rest" && resolution.resolvedResult.success,
+        companionNameInScene:
+          resolution.updatedCompanions.find((companion) => companion.isActive)?.name ?? null
+      });
 
-      await persistResolution(db, id, resolution);
+      await persistResolution(db, id, resolution, {
+        phase: resolvedActionState.phase,
+        availableActionsJson: serializeAvailableActions(resolvedActionState.availableActions),
+        talkActionLabel: resolvedActionState.talkActionLabel
+      });
 
       const isSilentInventoryAction =
         effectiveIntent.actionType === "equip" || effectiveIntent.actionType === "use-item";

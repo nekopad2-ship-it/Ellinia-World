@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PlayerIntent } from "@ellinia/shared";
 import { CollapsibleSection } from "./CollapsibleSection";
+import { PersonaSidebarPanel } from "./PersonaSidebarPanel";
 import { CraftingModal } from "./CraftingModal";
 import {
   activateCompanion,
@@ -513,6 +514,7 @@ export function HudPanel() {
       </div>
 
       <div className="space-y-4">
+        <PersonaSidebarPanel />
         <CollapsibleSection
           title="Skills"
           isOpen={sections.skills}

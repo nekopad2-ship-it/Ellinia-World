@@ -17,6 +17,8 @@ import { debugRoute } from "./routes/debug.js";
 import { companionsRoute } from "./routes/companions.js";
 import { writerRoute } from "./routes/writer.js";
 import { systemsRoute } from "./routes/systems.js";
+import { settingsRoute } from "./routes/settings.js";
+import { presetsRoute } from "./routes/presets.js";
 
 const app = Fastify({ logger: true });
 const PORT = Number(process.env.PORT ?? 3001);
@@ -46,6 +48,8 @@ await app.register(skillsRoute);
 await app.register(companionsRoute);
 await app.register(writerRoute);
 await app.register(systemsRoute);
+await app.register(settingsRoute);
+await app.register(presetsRoute);
 if (process.env.NODE_ENV !== "production") {
   await app.register(debugRoute);
 }

@@ -354,6 +354,7 @@ async function regenerateExchangeResponse(args: {
 
   for (let attemptIndex = 0; attemptIndex < RETRY_ATTEMPT_TEMPERATURES.length; attemptIndex += 1) {
     const candidate = await narrate(baseNarrationRequest, {
+      campaignId: args.campaignId,
       temperatureOverride: RETRY_ATTEMPT_TEMPERATURES[attemptIndex],
       retryGuidance: {
         previousVariantSnippets: uniqueTexts([

@@ -21,7 +21,7 @@ export type TranscriptEntry = {
   createdAt: string;
 };
 
-type HudSection = "skills" | "crafting" | "inventory" | "quests" | "companions";
+type HudSection = "persona" | "skills" | "crafting" | "inventory" | "quests" | "companions";
 
 type GameState = {
   currentScreen: "campaign-select" | "game";
@@ -282,6 +282,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   inputModeByCampaign: {},
   inputText: "",
   sections: {
+    persona: true,
     skills: true,
     crafting: true,
     inventory: true,

@@ -3,25 +3,14 @@ import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { campaignIdParamSchema } from "@ellinia/shared";
 import { db } from "../db/client.js";
+import { buildAvailableActions, derivePhase, serializeAvailableActions } from "../engine/phase.js";
+import { locationEnemyPools, pickRandom } from "../engine/locationEnemyPools.js";
 import { campaigns, locations, monsterTemplates, sceneState } from "../db/schema.js";
 
 const encounterBodySchema = z.object({
   locationId: z.string().min(1),
   count: z.number().int().min(1).max(2).optional()
 });
-
-const locationEnemyPools: Record<string, string[]> = {
-  "henesys-outskirts": ["orange-mushroom", "pig", "ribbon-pig"]
-};
-
-function pickRandom<T>(items: T[], count: number): T[] {
-  const shuffled = [...items];
-  for (let i = shuffled.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
-  return shuffled.slice(0, count);
-}
 
 export const encounterRoute: FastifyPluginAsync = async (app) => {
   app.post("/campaigns/:id/encounter", async (request, reply) => {
@@ -95,16 +84,43 @@ export const encounterRoute: FastifyPluginAsync = async (app) => {
           attack_bonus: template.attackBonus,
           damage_base: template.damageBase,
           damage_stat: template.damageStat,
-          xp_reward: template.xpReward
+          xp_reward: template.xpReward,
+          entityType: "monster"
         };
       });
+      const craftingStations = (() => {
+        try {
+          const parsed = JSON.parse(location.craftingStations ?? "[]") as unknown;
+          return Array.isArray(parsed) ? parsed.map((entry) => String(entry)) : [];
+        } catch {
+          return [];
+        }
+      })();
+      const phase = derivePhase({
+        inCombat: true,
+        locationIsSafe: location.isSafe
+      });
+      const availableActions = buildAvailableActions({
+        phase,
+        inCombat: true,
+        locationIsSafe: location.isSafe,
+        restEligible: location.restEligible,
+        craftingStations,
+        hasHumanoidCombatTarget: false,
+        companionNameInScene: null
+      });
+      const talkActionLabel =
+        availableActions.find((entry) => entry.id === "talk")?.label ?? "Negotiate";
 
       await db
         .update(sceneState)
         .set({
           locationId,
           activeEnemiesJson: JSON.stringify(activeEnemies),
-          inCombat: true
+          inCombat: true,
+          phase,
+          availableActionsJson: serializeAvailableActions(availableActions),
+          talkActionLabel
         })
         .where(eq(sceneState.campaignId, campaignId));
 

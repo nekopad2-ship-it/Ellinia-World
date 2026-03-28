@@ -1,7 +1,8 @@
 import { narrationRequestSchema, type NarrationRequest } from "@ellinia/shared";
-
-const DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
-const DEEPSEEK_MODEL = "deepseek-chat";
+import { eq } from "drizzle-orm";
+import { db } from "../db/client.js";
+import { campaigns, promptPresets } from "../db/schema.js";
+import { getRuntimeLlmConfig } from "./providerRuntime.js";
 
 export type NarrationRetryGuidance = {
   previousVariantSnippets: string[];
@@ -12,6 +13,7 @@ export type NarrationRetryGuidance = {
 export type NarrationGenerationOptions = {
   temperatureOverride?: number;
   retryGuidance?: NarrationRetryGuidance;
+  campaignId?: string;
 };
 
 export type NarrationStreamOptions = NarrationGenerationOptions & {
@@ -30,6 +32,13 @@ type DeepSeekResponsePayload = {
     delta?: { content?: string };
   }>;
 };
+
+const DEFAULT_NARRATOR_SYSTEM_PROMPT = `You are the narrator of Ellinia, a dark fantasy isekai RPG.
+Write in the style of C.S. Pacat - controlled, restrained,
+subtext-heavy. Power dynamics through physical detail.
+Do not invent new mechanics. Narrate only what the backend
+has already resolved.
+Be concise. Prefer 2 paragraphs over 4 unless the moment demands more.`;
 
 function finalizeNarrationText(content: string): string {
   return content.trim();
@@ -111,7 +120,35 @@ function formatExampleMessagesForPrompt(request: NarrationRequest): string {
   return exampleMessages.trim().length > 0 ? exampleMessages : "none";
 }
 
-function buildNarratorPrompt(request: NarrationRequest, options?: NarrationGenerationOptions): string {
+async function resolveNarratorSystemPrompt(campaignId?: string): Promise<string> {
+  if (!campaignId) return DEFAULT_NARRATOR_SYSTEM_PROMPT;
+
+  const [campaign] = await db
+    .select({
+      activePresetId: campaigns.activePresetId
+    })
+    .from(campaigns)
+    .where(eq(campaigns.id, campaignId))
+    .limit(1);
+  if (!campaign?.activePresetId) return DEFAULT_NARRATOR_SYSTEM_PROMPT;
+
+  const [preset] = await db
+    .select({
+      systemPrompt: promptPresets.systemPrompt
+    })
+    .from(promptPresets)
+    .where(eq(promptPresets.id, campaign.activePresetId))
+    .limit(1);
+  const overridePrompt = preset?.systemPrompt?.trim();
+  if (!overridePrompt) return DEFAULT_NARRATOR_SYSTEM_PROMPT;
+  return overridePrompt;
+}
+
+function buildNarratorPrompt(
+  request: NarrationRequest,
+  narratorSystemPrompt: string,
+  options?: NarrationGenerationOptions
+): string {
   const hasCraftChange = request.resolvedResult.changes.some((change) => change.type === "craft");
   const conversationInstruction =
     request.resolvedMode === "conversation"
@@ -119,12 +156,7 @@ function buildNarratorPrompt(request: NarrationRequest, options?: NarrationGener
 Respond as in-world dialogue/exposition continuity without inventing mechanics or outcomes.`
       : "Narrate the already-resolved backend outcome.";
   return `[SYSTEM]
-You are the narrator of Ellinia, a dark fantasy isekai RPG.
-Write in the style of C.S. Pacat - controlled, restrained,
-subtext-heavy. Power dynamics through physical detail.
-Do not invent new mechanics. Narrate only what the backend
-has already resolved.
-Be concise. Prefer 2 paragraphs over 4 unless the moment demands more.
+${narratorSystemPrompt}
 
 [CONTEXT]
 Scene: ${JSON.stringify(request.sceneContext)}
@@ -154,11 +186,15 @@ as an in-world turning point, never as a UI notification.
 ${hasCraftChange ? "If this turn is crafting, emphasize the station's sensory atmosphere and the satisfaction of making the item." : ""}`;
 }
 
-function buildCharPrompt(request: NarrationRequest, options?: NarrationGenerationOptions): string {
+function buildCharPrompt(
+  request: NarrationRequest,
+  narratorSystemPrompt: string,
+  options?: NarrationGenerationOptions
+): string {
   const hasCraftChange = request.resolvedResult.changes.some((change) => change.type === "craft");
   const activeCharacter = request.activeCharacterCard;
   if (!activeCharacter) {
-    return buildNarratorPrompt(request);
+    return buildNarratorPrompt(request, narratorSystemPrompt, options);
   }
 
   return `[SYSTEM]
@@ -223,12 +259,16 @@ ${JSON.stringify(request.resolvedResult)}
 ${hasCraftChange ? "- If this turn is crafting, reference forge/alchemy sensations from your own perspective." : ""}`;
 }
 
-function buildPrompt(request: NarrationRequest, options?: NarrationGenerationOptions): string {
+function buildPrompt(
+  request: NarrationRequest,
+  narratorSystemPrompt: string,
+  options?: NarrationGenerationOptions
+): string {
   const replyMode = request.replyMode ?? "narrator-primary";
   if (replyMode === "char-primary" && request.activeCharacterCard) {
-    return buildCharPrompt(request, options);
+    return buildCharPrompt(request, narratorSystemPrompt, options);
   }
-  return buildNarratorPrompt(request, options);
+  return buildNarratorPrompt(request, narratorSystemPrompt, options);
 }
 
 export async function narrate(
@@ -236,21 +276,18 @@ export async function narrate(
   options?: NarrationGenerationOptions
 ): Promise<string> {
   const request = narrationRequestSchema.parse(input);
-  const apiKey = process.env.DEEPSEEK_API_KEY;
+  const runtime = await getRuntimeLlmConfig("narrator");
+  const narratorSystemPrompt = await resolveNarratorSystemPrompt(options?.campaignId);
 
-  if (!apiKey) {
-    throw new Error("Missing DEEPSEEK_API_KEY in environment.");
-  }
-
-  const response = await fetch(DEEPSEEK_URL, {
+  const response = await fetch(runtime.chatCompletionsUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`
+      Authorization: `Bearer ${runtime.apiKey}`
     },
     body: JSON.stringify({
-      model: DEEPSEEK_MODEL,
-      messages: [{ role: "user", content: buildPrompt(request, options) }],
+      model: runtime.model,
+      messages: [{ role: "user", content: buildPrompt(request, narratorSystemPrompt, options) }],
       max_tokens: 350,
       temperature: options?.temperatureOverride ?? 1.2,
       top_p: 1.0
@@ -279,21 +316,18 @@ export async function narrateStream(
   options?: NarrationStreamOptions
 ): Promise<NarrationStreamResult> {
   const request = narrationRequestSchema.parse(input);
-  const apiKey = process.env.DEEPSEEK_API_KEY;
+  const runtime = await getRuntimeLlmConfig("narrator");
+  const narratorSystemPrompt = await resolveNarratorSystemPrompt(options?.campaignId);
 
-  if (!apiKey) {
-    throw new Error("Missing DEEPSEEK_API_KEY in environment.");
-  }
-
-  const response = await fetch(DEEPSEEK_URL, {
+  const response = await fetch(runtime.chatCompletionsUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`
+      Authorization: `Bearer ${runtime.apiKey}`
     },
     body: JSON.stringify({
-      model: DEEPSEEK_MODEL,
-      messages: [{ role: "user", content: buildPrompt(request, options) }],
+      model: runtime.model,
+      messages: [{ role: "user", content: buildPrompt(request, narratorSystemPrompt, options) }],
       max_tokens: 350,
       temperature: options?.temperatureOverride ?? 1.2,
       top_p: 1.0,

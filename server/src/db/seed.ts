@@ -196,15 +196,16 @@ async function seedSkills() {
 
 async function seedLocations() {
   await db.run(sql.raw(`
-    INSERT INTO locations (id, name, description, is_safe, crafting_stations)
+    INSERT INTO locations (id, name, description, is_safe, rest_eligible, crafting_stations)
     VALUES
-      ('henesys-town', 'Henesys Town', 'A bustling starter hub with shops, board postings, and safe rest spots.', 1, '["forge","alchemy-table"]'),
-      ('adventurers-guild', 'Adventurer''s Guild', 'The mission board and registration hall for local adventurers.', 1, '[]'),
-      ('henesys-outskirts', 'Henesys Outskirts', 'Roadside grasslands where beginner monsters roam and escorts are risky.', 0, '[]')
+      ('henesys-town', 'Henesys Town', 'A bustling starter hub with shops, board postings, and safe rest spots.', 1, 1, '["forge","alchemy-table"]'),
+      ('adventurers-guild', 'Adventurer''s Guild', 'The mission board and registration hall for local adventurers.', 1, 0, '[]'),
+      ('henesys-outskirts', 'Henesys Outskirts', 'Roadside grasslands where beginner monsters roam and escorts are risky.', 0, 0, '[]')
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
       description = excluded.description,
       is_safe = excluded.is_safe,
+      rest_eligible = excluded.rest_eligible,
       crafting_stations = excluded.crafting_stations
   `));
 }

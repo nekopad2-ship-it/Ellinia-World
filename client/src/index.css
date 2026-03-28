@@ -93,6 +93,10 @@
   .animate-pulse-soft {
     animation: ell-pulse 1.2s ease-in-out infinite;
   }
+
+  .ell-phase-transition {
+    animation: ell-phase-shift 220ms ease-out;
+  }
 }
 
 @keyframes ell-pulse {
@@ -102,5 +106,16 @@
   }
   50% {
     opacity: 0.75;
+  }
+}
+
+@keyframes ell-phase-shift {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
   }
 }

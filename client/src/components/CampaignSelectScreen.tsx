@@ -195,6 +195,12 @@ export function CampaignSelectScreen() {
         <header className="relative overflow-hidden rounded-[28px] border border-[#233047] bg-[linear-gradient(180deg,rgba(9,13,22,0.95),rgba(10,14,22,0.72))] px-10 py-10 shadow-[0_30px_80px_rgba(0,0,0,0.45)]">
           <div className="absolute inset-0 bg-[linear-gradient(90deg,transparent,rgba(212,178,105,0.05),transparent)]" />
           <div className="absolute left-0 top-0 h-px w-full bg-[linear-gradient(90deg,transparent,rgba(227,198,126,0.5),transparent)]" />
+          <a
+            href="/settings"
+            className="absolute right-8 top-6 z-10 rounded-full border border-[#324158] bg-[#101722] px-4 py-2 text-sm text-[#c4cbd7] transition hover:border-[#705a2e] hover:text-[#f0e2bc]"
+          >
+            Settings
+          </a>
           <div className="relative flex items-start justify-between gap-6">
             <div className="max-w-[780px]">
               <p className="text-[11px] uppercase tracking-[0.42em] text-[#a98d54]">Narrative Roleplaying Archive</p>
