@@ -14,6 +14,49 @@ export type NarrationGenerationOptions = {
   retryGuidance?: NarrationRetryGuidance;
 };
 
+export type NarrationStreamOptions = NarrationGenerationOptions & {
+  signal?: AbortSignal;
+  onToken?: (token: string) => void;
+};
+
+export type NarrationStreamResult = {
+  narration: string;
+  aborted: boolean;
+};
+
+type DeepSeekResponsePayload = {
+  choices?: Array<{
+    message?: { content?: string };
+    delta?: { content?: string };
+  }>;
+};
+
+function finalizeNarrationText(content: string): string {
+  return content.trim();
+}
+
+function isAbortError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return error.name === "AbortError";
+}
+
+function extractTokenFromStreamPayload(payload: DeepSeekResponsePayload): string {
+  return payload.choices?.[0]?.delta?.content ?? "";
+}
+
+function findSseEventBoundary(buffer: string): { index: number; length: number } | null {
+  const lfBoundary = buffer.indexOf("\n\n");
+  const crlfBoundary = buffer.indexOf("\r\n\r\n");
+
+  if (lfBoundary === -1 && crlfBoundary === -1) return null;
+  if (lfBoundary === -1) return { index: crlfBoundary, length: 4 };
+  if (crlfBoundary === -1) return { index: lfBoundary, length: 2 };
+
+  return lfBoundary < crlfBoundary
+    ? { index: lfBoundary, length: 2 }
+    : { index: crlfBoundary, length: 4 };
+}
+
 function formatMemoryBlock(request: NarrationRequest): string {
   if (!request.memoryContext) return "Memory layers: none";
   const canonLines =
@@ -46,11 +89,30 @@ Avoid repeating sentence fragments or sentence structure from the prior variants
 ${snippets}`;
 }
 
+function formatActiveCharacterBlock(request: NarrationRequest): string {
+  if (!request.activeCharacterCard) return "Active character: null";
+  return `Active character profile: ${JSON.stringify({
+    id: request.activeCharacterCard.id,
+    name: request.activeCharacterCard.name,
+    personality: request.activeCharacterCard.personality,
+    description: request.activeCharacterCard.description,
+    scenario: request.activeCharacterCard.scenario,
+    backstory: request.activeCharacterCard.backstory,
+    classId: request.activeCharacterCard.classId
+  })}
+Active character first_message: ${JSON.stringify(request.activeCharacterCard.first_message)}
+Active character example_messages: ${JSON.stringify(request.activeCharacterCard.example_messages)}`;
+}
+
+function formatExampleMessagesForPrompt(request: NarrationRequest): string {
+  const activeCharacter = request.activeCharacterCard;
+  if (!activeCharacter) return "none";
+  const exampleMessages = activeCharacter.example_messages ?? "";
+  return exampleMessages.trim().length > 0 ? exampleMessages : "none";
+}
+
 function buildNarratorPrompt(request: NarrationRequest, options?: NarrationGenerationOptions): string {
   const hasCraftChange = request.resolvedResult.changes.some((change) => change.type === "craft");
-  const activeCharacterBlock = request.activeCharacterCard
-    ? `Active character: ${JSON.stringify(request.activeCharacterCard)}`
-    : "Active character: null";
   const conversationInstruction =
     request.resolvedMode === "conversation"
       ? `This is a conversation-first turn. The player's latest utterance is: ${JSON.stringify(request.playerUtterance ?? "")}
@@ -67,7 +129,7 @@ Be concise. Prefer 2 paragraphs over 4 unless the moment demands more.
 [CONTEXT]
 Scene: ${JSON.stringify(request.sceneContext)}
 Player: ${JSON.stringify(request.playerCard)}
-${activeCharacterBlock}
+${formatActiveCharacterBlock(request)}
 Companions present: ${JSON.stringify(request.companionCards)}
 Recent history: ${JSON.stringify(request.recentHistory)}
 Input mode: ${request.inputMode ?? "unknown"}
@@ -121,6 +183,13 @@ Do not:
 [ACTIVE CHARACTER PROFILE]
 ${JSON.stringify(activeCharacter)}
 
+[ACTIVE CHARACTER OPENING]
+first_message: ${JSON.stringify(activeCharacter.first_message)}
+
+[ACTIVE CHARACTER FEW-SHOT]
+Use these as voice/style anchors, not as rigid templates:
+${formatExampleMessagesForPrompt(request)}
+
 [PLAYER CARD]
 ${JSON.stringify(request.playerCard)}
 
@@ -149,6 +218,8 @@ ${JSON.stringify(request.resolvedResult)}
 - Produce one in-character message from ${activeCharacter.name}.
 - No speaker tags, no markdown, no section headers.
 - Keep tone grounded and responsive to the just-resolved result.
+- If recent history is empty and first_message is non-empty, start with first_message verbatim.
+- Reflect voice patterns from example_messages where natural, without copying them exactly.
 ${hasCraftChange ? "- If this turn is crafting, reference forge/alchemy sensations from your own perspective." : ""}`;
 }
 
@@ -193,14 +264,129 @@ export async function narrate(
     );
   }
 
-  const payload = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
+  const payload = (await response.json()) as DeepSeekResponsePayload;
 
-  const narration = payload.choices?.[0]?.message?.content?.trim();
+  const narration = finalizeNarrationText(payload.choices?.[0]?.message?.content ?? "");
   if (!narration) {
     throw new Error("DeepSeek API returned no narration content.");
   }
 
   return narration;
+}
+
+export async function narrateStream(
+  input: NarrationRequest,
+  options?: NarrationStreamOptions
+): Promise<NarrationStreamResult> {
+  const request = narrationRequestSchema.parse(input);
+  const apiKey = process.env.DEEPSEEK_API_KEY;
+
+  if (!apiKey) {
+    throw new Error("Missing DEEPSEEK_API_KEY in environment.");
+  }
+
+  const response = await fetch(DEEPSEEK_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`
+    },
+    body: JSON.stringify({
+      model: DEEPSEEK_MODEL,
+      messages: [{ role: "user", content: buildPrompt(request, options) }],
+      max_tokens: 350,
+      temperature: options?.temperatureOverride ?? 1.2,
+      top_p: 1.0,
+      stream: true
+    }),
+    signal: options?.signal
+  });
+
+  if (!response.ok) {
+    const errorBody = await response.text();
+    throw new Error(
+      `DeepSeek API error (${response.status} ${response.statusText}): ${errorBody}`
+    );
+  }
+
+  const stream = response.body;
+  if (!stream) {
+    throw new Error("DeepSeek API returned no streaming body.");
+  }
+
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let narration = "";
+
+  const emitToken = (token: string) => {
+    if (!token) return;
+    narration += token;
+    options?.onToken?.(token);
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+
+      while (true) {
+        const boundary = findSseEventBoundary(buffer);
+        if (!boundary) break;
+        const rawEvent = buffer.slice(0, boundary.index);
+        buffer = buffer.slice(boundary.index + boundary.length);
+
+        const lines = rawEvent.split(/\r?\n/);
+        for (const line of lines) {
+          const trimmedLine = line.trim();
+          if (!trimmedLine || trimmedLine.startsWith(":")) continue;
+          if (!trimmedLine.startsWith("data:")) continue;
+
+          const data = trimmedLine.slice(5).trim();
+          if (!data) continue;
+          if (data === "[DONE]") {
+            return {
+              narration: finalizeNarrationText(narration),
+              aborted: false
+            };
+          }
+
+          try {
+            const payload = JSON.parse(data) as DeepSeekResponsePayload;
+            emitToken(extractTokenFromStreamPayload(payload));
+          } catch {
+            continue;
+          }
+        }
+      }
+    }
+  } catch (error) {
+    if (isAbortError(error)) {
+      return {
+        narration: finalizeNarrationText(narration),
+        aborted: true
+      };
+    }
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+
+  const finalNarration = finalizeNarrationText(narration);
+  if (!finalNarration) {
+    if (options?.signal?.aborted) {
+      return {
+        narration: finalNarration,
+        aborted: true
+      };
+    }
+    throw new Error("DeepSeek API returned no narration content.");
+  }
+
+  return {
+    narration: finalNarration,
+    aborted: options?.signal?.aborted ?? false
+  };
 }

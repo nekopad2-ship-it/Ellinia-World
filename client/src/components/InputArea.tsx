@@ -1,14 +1,16 @@
-import { KeyboardEvent } from "react";
+import { KeyboardEvent, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { PlayerIntent } from "@ellinia/shared";
 import {
   getCampaignState,
   invokeGreatSage,
   invokeThreadSight,
-  postTurn,
+  postTurnStream,
+  type TurnPartialStreamResult,
   startEncounter
 } from "./api";
 import { useGameStore } from "./gameStore";
+import { isAbortError, useStream } from "../hooks/useStream";
 
 const quickActions: Array<{ label: string; actionType: PlayerIntent["actionType"] }> = [
   { label: "Attack", actionType: "attack" },
@@ -32,20 +34,28 @@ type ActiveEnemy = {
 };
 
 export function InputArea() {
+  const stream = useStream();
   const queryClient = useQueryClient();
   const campaignId = useGameStore((state) => state.campaignId);
   const campaignState = useGameStore((state) => state.campaignState);
-  const addStoryEntry = useGameStore((state) => state.addStoryEntry);
   const updateCampaignState = useGameStore((state) => state.updateCampaignState);
   const controlsDisabled = useGameStore((state) => state.controlsDisabled);
   const isTurnProcessing = useGameStore((state) => state.isTurnProcessing);
   const setGameOver = useGameStore((state) => state.setGameOver);
   const setTurnProcessing = useGameStore((state) => state.setTurnProcessing);
+  const startStreamingTurn = useGameStore((state) => state.startStreamingTurn);
+  const setStreamingAssistantIdentity = useGameStore((state) => state.setStreamingAssistantIdentity);
+  const appendStreamingNarrationToken = useGameStore((state) => state.appendStreamingNarrationToken);
+  const completeStreamingTurn = useGameStore((state) => state.completeStreamingTurn);
+  const discardStreamingTurn = useGameStore((state) => state.discardStreamingTurn);
+  const setActiveStreamCancel = useGameStore((state) => state.setActiveStreamCancel);
+  const cancelActiveStream = useGameStore((state) => state.cancelActiveStream);
   const inputText = useGameStore((state) => state.inputText);
   const setInputText = useGameStore((state) => state.setInputText);
   const inputMode = useGameStore((state) => state.inputMode);
   const setInputMode = useGameStore((state) => state.setInputMode);
   const clearInput = useGameStore((state) => state.clearInput);
+  const [streamWarning, setStreamWarning] = useState<string | null>(null);
   const scene = campaignState?.sceneState;
 
   const activeEnemies = (() => {
@@ -61,51 +71,105 @@ export function InputArea() {
   const inCombat = Boolean(scene?.inCombat);
   const isSafeLocation = Boolean(scene?.locationIsSafe);
   const canSearchForEnemies = !inCombat && !isSafeLocation && Boolean(scene?.locationId);
+  const refreshCampaignState = async () => {
+    if (!campaignId) return;
+    const refreshedState = await queryClient.fetchQuery({
+      queryKey: ["campaign", campaignId],
+      queryFn: () => getCampaignState(campaignId)
+    });
+    updateCampaignState(refreshedState);
+  };
+
+  type StreamedTurnMutationResult = Awaited<ReturnType<typeof postTurnStream>> | { aborted: true };
+  type CompletedTurnResult = Exclude<
+    StreamedTurnMutationResult,
+    { aborted: true } | TurnPartialStreamResult
+  >;
 
   const turnMutation = useMutation({
-    mutationFn: async (intent: PlayerIntent) => {
+    mutationFn: async (intent: PlayerIntent): Promise<StreamedTurnMutationResult> => {
       if (!campaignId) throw new Error("No campaign loaded.");
-      return postTurn(campaignId, intent);
+      startStreamingTurn(intent.rawText ?? `Action: ${intent.actionType}`);
+      setActiveStreamCancel(stream.cancel);
+      try {
+        return await stream.run((signal) =>
+          postTurnStream(campaignId, intent, {
+            signal,
+            onReady: (payload) => {
+              setStreamingAssistantIdentity(payload.replyRole ?? "narrator", payload.replySpeakerId ?? null);
+            },
+            onToken: (token) => {
+              appendStreamingNarrationToken(token);
+            }
+          })
+        );
+      } catch (error) {
+        if (isAbortError(error)) {
+          return { aborted: true };
+        }
+        discardStreamingTurn();
+        throw error;
+      } finally {
+        setActiveStreamCancel(null);
+      }
     },
     onMutate: async () => {
+      setStreamWarning(null);
       setTurnProcessing(true);
     },
     onSuccess: async (data, intent) => {
-      if (data.rejectionReason === "death") {
-        addStoryEntry("Game Over", data.narration);
-        setGameOver(true);
+      if ("aborted" in data && data.aborted) {
+        completeStreamingTurn();
         clearInput();
-        if (!campaignId) return;
-        const refreshedState = await queryClient.fetchQuery({
-          queryKey: ["campaign", campaignId],
-          queryFn: () => getCampaignState(campaignId)
-        });
-        updateCampaignState(refreshedState);
+        if (campaignId) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          await refreshCampaignState();
+        }
         return;
       }
 
-      if (data.narration.trim().length > 0) {
-        addStoryEntry(
-          intent.rawText ?? `Action: ${intent.actionType}`,
-          data.narration,
-          "resolvedResult" in data ? data.resolvedResult : null,
-          {
-            role: "replyRole" in data ? data.replyRole ?? "narrator" : "narrator",
-            speakerId: "replySpeakerId" in data ? data.replySpeakerId ?? null : null
-          }
-        );
+      if ("partial" in data && data.partial) {
+        const partialData = data as TurnPartialStreamResult;
+        completeStreamingTurn({
+          narration: partialData.narration,
+          role: partialData.replyRole ?? "narrator",
+          speakerId: partialData.replySpeakerId ?? null
+        });
+        setStreamWarning(partialData.warning);
+        clearInput();
+        await refreshCampaignState();
+        return;
       }
-      clearInput();
 
-      if (!campaignId) return;
-      const refreshedState = await queryClient.fetchQuery({
-        queryKey: ["campaign", campaignId],
-        queryFn: () => getCampaignState(campaignId)
-      });
-      updateCampaignState(refreshedState);
+      const turnData = data as CompletedTurnResult;
+
+      if (turnData.narration.trim().length > 0 || turnData.rejectionReason === "death") {
+        completeStreamingTurn({
+          narration: turnData.narration,
+          role: "replyRole" in turnData ? turnData.replyRole ?? "narrator" : "narrator",
+          speakerId: "replySpeakerId" in turnData ? turnData.replySpeakerId ?? null : null
+        });
+      } else {
+        discardStreamingTurn();
+      }
+
+      if (turnData.rejectionReason === "death") {
+        setGameOver(true);
+        clearInput();
+        await refreshCampaignState();
+        return;
+      }
+
+      clearInput();
+      await refreshCampaignState();
+    },
+    onError: () => {
+      setStreamWarning(null);
+      discardStreamingTurn();
     },
     onSettled: () => {
       setTurnProcessing(false);
+      setActiveStreamCancel(null);
     }
   });
 
@@ -350,6 +414,15 @@ export function InputArea() {
         >
           {isTurnProcessing ? "Submitting..." : "Submit"}
         </button>
+        {isTurnProcessing ? (
+          <button
+            type="button"
+            onClick={() => cancelActiveStream()}
+            className="rounded-md border border-[#8F232B] bg-[#2B1316] px-3 py-2 text-xs font-semibold uppercase tracking-[0.12em] text-[#E2A8AD]"
+          >
+            Cancel
+          </button>
+        ) : null}
       </div>
       <div className="mt-3 flex flex-wrap gap-2">
         <button
@@ -371,6 +444,9 @@ export function InputArea() {
       </div>
       {turnMutation.error ? (
         <p className="mt-2 text-sm text-[#E2A8AD]">{turnMutation.error.message}</p>
+      ) : null}
+      {streamWarning ? (
+        <p className="mt-2 text-sm text-[#C9B27A]">{streamWarning}</p>
       ) : null}
       {encounterMutation.error ? (
         <p className="mt-2 text-sm text-[#E2A8AD]">{encounterMutation.error.message}</p>

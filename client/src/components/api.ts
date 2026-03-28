@@ -147,6 +147,8 @@ export type CampaignState = {
       scenario: string;
       backstory: string;
       classId: string;
+      first_message: string;
+      example_messages: string;
       portraitPath: string | null;
       sourceType: "seeded" | "user-created";
       createdAt: string;
@@ -175,7 +177,7 @@ export type CreateCampaignBody = {
   backstory: string;
 };
 
-type TurnResponse =
+export type TurnResponse =
   | {
       resolvedResult: ResolvedResult;
       narration: string;
@@ -195,6 +197,27 @@ type TurnResponse =
       routeResult?: TurnRouteResult;
       inputMode?: TurnInputMode;
     };
+
+export type TurnStreamReadyPayload = {
+  replyRole?: "narrator" | "char";
+  replySpeakerId?: string | null;
+};
+
+export type TurnStreamOptions = {
+  signal?: AbortSignal;
+  onReady?: (payload: TurnStreamReadyPayload) => void;
+  onToken?: (token: string) => void;
+};
+
+export type TurnPartialStreamResult = {
+  partial: true;
+  warning: string;
+  narration: string;
+  replyRole?: "narrator" | "char";
+  replySpeakerId?: string | null;
+};
+
+export type TurnStreamResult = TurnResponse | TurnPartialStreamResult;
 
 type EncounterResponse = {
   id: string;
@@ -234,25 +257,210 @@ export type CharacterCardRecord = {
   scenario: string;
   backstory: string;
   classId: string;
+  first_message: string;
+  example_messages: string;
   portraitPath: string | null;
   sourceType: "seeded" | "user-created";
   createdAt: string;
   updatedAt: string;
 };
 
+function deriveApiErrorMessage(payload: unknown, status: number): string {
+  if (typeof payload === "string" && payload.trim().length > 0) return payload;
+  if (payload && typeof payload === "object") {
+    const candidate = payload as {
+      error?: unknown;
+      message?: unknown;
+      fieldErrors?: Record<string, string[]>;
+      formErrors?: string[];
+    };
+
+    if (typeof candidate.error === "string" && candidate.error.trim().length > 0) {
+      return candidate.error;
+    }
+    if (typeof candidate.message === "string" && candidate.message.trim().length > 0) {
+      return candidate.message;
+    }
+
+    const nestedError =
+      candidate.error && typeof candidate.error === "object"
+        ? (candidate.error as {
+            fieldErrors?: Record<string, string[]>;
+            formErrors?: string[];
+          })
+        : null;
+    const fieldErrors = nestedError?.fieldErrors ?? candidate.fieldErrors;
+    const formErrors = nestedError?.formErrors ?? candidate.formErrors;
+
+    if (Array.isArray(formErrors) && formErrors.length > 0) {
+      return formErrors[0] ?? `Request failed with status ${status}`;
+    }
+    if (fieldErrors && typeof fieldErrors === "object") {
+      for (const [field, errors] of Object.entries(fieldErrors)) {
+        if (Array.isArray(errors) && errors.length > 0) {
+          return `${field}: ${errors[0]}`;
+        }
+      }
+    }
+
+    try {
+      return JSON.stringify(candidate.error ?? payload);
+    } catch {
+      return `Request failed with status ${status}`;
+    }
+  }
+  return `Request failed with status ${status}`;
+}
+
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, init);
   const payload = await response.json().catch(() => null);
 
   if (!response.ok) {
-    const errorMessage =
-      (payload as { error?: string; message?: string } | null)?.error ??
-      (payload as { error?: string; message?: string } | null)?.message ??
-      `Request failed with status ${response.status}`;
+    const errorMessage = deriveApiErrorMessage(payload, response.status);
     throw new Error(errorMessage);
   }
 
   return payload as T;
+}
+
+function parseSseBlock(block: string): { event: string; data: string } | null {
+  if (!block.trim()) return null;
+
+  let event = "message";
+  const dataLines: string[] = [];
+
+  for (const line of block.split(/\r?\n/)) {
+    if (!line || line.startsWith(":")) continue;
+    if (line.startsWith("event:")) {
+      event = line.slice(6).trim() || "message";
+      continue;
+    }
+    if (line.startsWith("data:")) {
+      dataLines.push(line.slice(5).trim());
+    }
+  }
+
+  if (dataLines.length === 0) return null;
+  return {
+    event,
+    data: dataLines.join("\n")
+  };
+}
+
+function parseJsonOrNull<T>(value: string): T | null {
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return null;
+  }
+}
+
+function findSseBoundary(buffer: string): { index: number; length: number } | null {
+  const lfBoundary = buffer.indexOf("\n\n");
+  const crlfBoundary = buffer.indexOf("\r\n\r\n");
+
+  if (lfBoundary === -1 && crlfBoundary === -1) return null;
+  if (lfBoundary === -1) return { index: crlfBoundary, length: 4 };
+  if (crlfBoundary === -1) return { index: lfBoundary, length: 2 };
+
+  return lfBoundary < crlfBoundary
+    ? { index: lfBoundary, length: 2 }
+    : { index: crlfBoundary, length: 4 };
+}
+
+async function consumeTurnSse(
+  response: Response,
+  options?: TurnStreamOptions
+): Promise<TurnStreamResult> {
+  if (!response.body) {
+    throw new Error("Turn stream body is missing.");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let donePayload: TurnResponse | null = null;
+  let streamedNarration = "";
+  let streamedReplyRole: TurnStreamReadyPayload["replyRole"] | undefined;
+  let streamedReplySpeakerId: TurnStreamReadyPayload["replySpeakerId"] | null = null;
+  const handleStreamEvent = (event: { event: string; data: string }) => {
+    if (event.event === "ready") {
+      const payload = parseJsonOrNull<TurnStreamReadyPayload>(event.data);
+      if (payload) {
+        streamedReplyRole = payload.replyRole;
+        streamedReplySpeakerId = payload.replySpeakerId ?? null;
+        options?.onReady?.(payload);
+      }
+      return;
+    }
+
+    if (event.event === "token") {
+      const payload = parseJsonOrNull<{ token?: string }>(event.data);
+      if (payload?.token) {
+        streamedNarration += payload.token;
+        options?.onToken?.(payload.token);
+      }
+      return;
+    }
+
+    if (event.event === "done") {
+      const payload = parseJsonOrNull<TurnResponse>(event.data);
+      if (!payload) {
+        throw new Error("Turn stream returned an invalid done payload.");
+      }
+      donePayload = payload;
+      return;
+    }
+
+    if (event.event === "error") {
+      const payload = parseJsonOrNull<{ error?: string }>(event.data);
+      throw new Error(payload?.error ?? "Turn stream failed.");
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+
+      while (true) {
+        const boundary = findSseBoundary(buffer);
+        if (!boundary) break;
+
+        const block = buffer.slice(0, boundary.index);
+        buffer = buffer.slice(boundary.index + boundary.length);
+
+        const event = parseSseBlock(block);
+        if (!event) continue;
+        handleStreamEvent(event);
+      }
+    }
+
+    const trailingEvent = parseSseBlock(buffer.trim());
+    if (trailingEvent) {
+      handleStreamEvent(trailingEvent);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (!donePayload) {
+    if (streamedNarration.trim().length > 0) {
+      return {
+        partial: true,
+        warning: "Stream ended early; partial reply kept.",
+        narration: streamedNarration,
+        replyRole: streamedReplyRole,
+        replySpeakerId: streamedReplySpeakerId
+      };
+    }
+    throw new Error("Turn stream ended before a final payload was received.");
+  }
+
+  return donePayload;
 }
 
 export function getCampaigns() {
@@ -322,10 +530,33 @@ export function createCharacterCard(body: {
   scenario: string;
   backstory: string;
   classId: string;
+  first_message?: string;
+  example_messages?: string;
   portraitPath?: string | null;
 }) {
   return fetchJson<CharacterCardRecord>("/character-cards", {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+}
+
+export function updateCharacterCard(
+  cardId: string,
+  body: {
+    name: string;
+    personality: string;
+    description: string;
+    scenario: string;
+    backstory: string;
+    classId: string;
+    first_message: string;
+    example_messages: string;
+    portraitPath?: string | null;
+  }
+) {
+  return fetchJson<CharacterCardRecord>(`/character-cards/${cardId}`, {
+    method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body)
   });
@@ -360,6 +591,8 @@ export function setActiveCharacter(
             scenario: string;
             backstory: string;
             classId: string;
+            first_message: string;
+            example_messages: string;
             portraitPath: string | null;
             sourceType: "seeded" | "user-created";
             createdAt: string;
@@ -397,12 +630,38 @@ export async function createCampaign(body: CreateCampaignBody) {
   });
 }
 
-export function postTurn(campaignId: string, intent: PlayerIntent) {
-  return fetchJson<TurnResponse>(`/campaigns/${campaignId}/turn`, {
+export async function postTurnStream(
+  campaignId: string,
+  intent: PlayerIntent,
+  options?: TurnStreamOptions
+): Promise<TurnStreamResult> {
+  const response = await fetch(`${API_BASE_URL}/campaigns/${campaignId}/turn`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(intent)
+    body: JSON.stringify(intent),
+    signal: options?.signal
   });
+
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    const errorMessage = deriveApiErrorMessage(payload, response.status);
+    throw new Error(errorMessage);
+  }
+
+  if (contentType.includes("text/event-stream")) {
+    return consumeTurnSse(response, options);
+  }
+
+  const payload = (await response.json().catch(() => null)) as TurnResponse | null;
+  if (!payload) {
+    throw new Error("Turn request returned an empty response.");
+  }
+  return payload;
+}
+
+export function postTurn(campaignId: string, intent: PlayerIntent) {
+  return postTurnStream(campaignId, intent);
 }
 
 export function startEncounter(

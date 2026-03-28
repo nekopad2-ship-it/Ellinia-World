@@ -1,7 +1,7 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   campaignIdParamSchema,
@@ -65,6 +65,52 @@ const favouritePatchSchema = z.object({
 const characterCardParamSchema = z.object({
   cardId: z.string().min(1)
 });
+const characterCardIdParamSchema = z.object({
+  id: z.string().min(1)
+});
+
+type CharacterCardRow = {
+  id: string;
+  name: string;
+  personality: string;
+  description: string;
+  scenario: string;
+  backstory: string;
+  classId: string;
+  first_message: string;
+  example_messages: string;
+  portraitPath: string | null;
+  sourceType: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+const characterCardSelect = {
+  id: characterCards.id,
+  name: characterCards.name,
+  personality: characterCards.personality,
+  description: characterCards.description,
+  scenario: characterCards.scenario,
+  backstory: characterCards.backstory,
+  classId: characterCards.classId,
+  first_message: characterCards.firstMessage,
+  example_messages: characterCards.exampleMessages,
+  portraitPath: characterCards.portraitPath,
+  sourceType: characterCards.sourceType,
+  createdAt: characterCards.createdAt,
+  updatedAt: characterCards.updatedAt
+} as const;
+
+function normalizeExampleMessages(value: string | null | undefined): string {
+  return value ?? "";
+}
+
+function toCharacterCardResponse(row: CharacterCardRow) {
+  return {
+    ...row,
+    example_messages: normalizeExampleMessages(row.example_messages)
+  };
+}
 
 function extensionFromMime(mimeType?: string | null): "jpg" | "png" | "webp" | null {
   if (!mimeType) return null;
@@ -215,23 +261,11 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
   app.get("/character-cards", async (_, reply) => {
     try {
       const cards = await db
-        .select({
-          id: characterCards.id,
-          name: characterCards.name,
-          personality: characterCards.personality,
-          description: characterCards.description,
-          scenario: characterCards.scenario,
-          backstory: characterCards.backstory,
-          classId: characterCards.classId,
-          portraitPath: characterCards.portraitPath,
-          sourceType: characterCards.sourceType,
-          createdAt: characterCards.createdAt,
-          updatedAt: characterCards.updatedAt
-        })
+        .select(characterCardSelect)
         .from(characterCards)
         .orderBy(desc(characterCards.updatedAt), desc(characterCards.createdAt));
 
-      return reply.status(200).send(cards);
+      return reply.status(200).send(cards.map((card) => toCharacterCardResponse(card)));
     } catch (error) {
       app.log.error(error);
       return reply.status(500).send({ error: "Failed to load character cards." });
@@ -264,35 +298,104 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
         description: body.description,
         scenario: body.scenario,
         backstory: body.backstory,
+        firstMessage: body.first_message,
+        exampleMessages: normalizeExampleMessages(body.example_messages),
         classId: body.classId,
         portraitPath: body.portraitPath ?? null,
         sourceType: "user-created"
       });
 
       const [created] = await db
-        .select({
-          id: characterCards.id,
-          name: characterCards.name,
-          personality: characterCards.personality,
-          description: characterCards.description,
-          scenario: characterCards.scenario,
-          backstory: characterCards.backstory,
-          classId: characterCards.classId,
-          portraitPath: characterCards.portraitPath,
-          sourceType: characterCards.sourceType,
-          createdAt: characterCards.createdAt,
-          updatedAt: characterCards.updatedAt
-        })
+        .select(characterCardSelect)
         .from(characterCards)
         .where(eq(characterCards.id, cardId))
         .limit(1);
 
-      return reply.status(201).send(created);
+      if (!created) {
+        return reply.status(500).send({ error: "Created character card could not be loaded." });
+      }
+
+      return reply.status(201).send(toCharacterCardResponse(created));
     } catch (error) {
       request.log.error(error);
       return reply.status(500).send({ error: "Failed to create character card." });
     }
   });
+
+  const updateCharacterCardHandler = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ) => {
+    const paramsResult = characterCardIdParamSchema.safeParse(request.params);
+    if (!paramsResult.success) {
+      return reply.status(400).send({ error: paramsResult.error.flatten() });
+    }
+
+    const bodyResult = createCharacterCardBodySchema.safeParse(request.body);
+    if (!bodyResult.success) {
+      return reply.status(400).send({ error: bodyResult.error.flatten() });
+    }
+
+    const { id: cardId } = paramsResult.data;
+    const body = bodyResult.data;
+
+    try {
+      const [existingCard] = await db
+        .select({
+          id: characterCards.id,
+          portraitPath: characterCards.portraitPath
+        })
+        .from(characterCards)
+        .where(eq(characterCards.id, cardId))
+        .limit(1);
+      if (!existingCard) {
+        return reply.status(404).send({ error: "Character card not found." });
+      }
+
+      const [classRow] = await db
+        .select({ id: classTemplates.id })
+        .from(classTemplates)
+        .where(eq(classTemplates.id, body.classId))
+        .limit(1);
+      if (!classRow) {
+        return reply.status(404).send({ error: "Class not found." });
+      }
+
+      await db
+        .update(characterCards)
+        .set({
+          name: body.name,
+          personality: body.personality,
+          description: body.description,
+          scenario: body.scenario,
+          backstory: body.backstory,
+          firstMessage: body.first_message,
+          exampleMessages: normalizeExampleMessages(body.example_messages),
+          classId: body.classId,
+          portraitPath:
+            body.portraitPath === undefined ? existingCard.portraitPath : body.portraitPath,
+          updatedAt: sql`CURRENT_TIMESTAMP`
+        })
+        .where(eq(characterCards.id, cardId));
+
+      const [updated] = await db
+        .select(characterCardSelect)
+        .from(characterCards)
+        .where(eq(characterCards.id, cardId))
+        .limit(1);
+      if (!updated) {
+        return reply.status(404).send({ error: "Character card not found." });
+      }
+
+      return reply.status(200).send(toCharacterCardResponse(updated));
+    } catch (error) {
+      request.log.error(error);
+      return reply.status(500).send({ error: "Failed to update character card." });
+    }
+  };
+
+  app.put("/character-cards/:id", updateCharacterCardHandler);
+  app.put("/api/character-cards/:id", updateCharacterCardHandler);
 
   app.delete("/character-cards/:cardId", async (request, reply) => {
     const paramsResult = characterCardParamSchema.safeParse(request.params);
@@ -370,19 +473,7 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
       }
 
       const [card] = await db
-        .select({
-          id: characterCards.id,
-          name: characterCards.name,
-          personality: characterCards.personality,
-          description: characterCards.description,
-          scenario: characterCards.scenario,
-          backstory: characterCards.backstory,
-          classId: characterCards.classId,
-          portraitPath: characterCards.portraitPath,
-          sourceType: characterCards.sourceType,
-          createdAt: characterCards.createdAt,
-          updatedAt: characterCards.updatedAt
-        })
+        .select(characterCardSelect)
         .from(characterCards)
         .where(eq(characterCards.id, characterCardId))
         .limit(1);
@@ -420,7 +511,7 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
         activeCharacter: active
           ? {
               ...active,
-              characterCard: card
+              characterCard: toCharacterCardResponse(card)
             }
           : null
       });
@@ -591,6 +682,8 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
             cardScenario: characterCards.scenario,
             cardBackstory: characterCards.backstory,
             cardClassId: characterCards.classId,
+            cardFirstMessage: characterCards.firstMessage,
+            cardExampleMessages: characterCards.exampleMessages,
             cardPortraitPath: characterCards.portraitPath,
             cardSourceType: characterCards.sourceType,
             cardCreatedAt: characterCards.createdAt,
@@ -661,6 +754,8 @@ export const campaignsRoute: FastifyPluginAsync = async (app) => {
                 scenario: activeCharacterRow[0].cardScenario,
                 backstory: activeCharacterRow[0].cardBackstory,
                 classId: activeCharacterRow[0].cardClassId,
+                first_message: activeCharacterRow[0].cardFirstMessage,
+                example_messages: normalizeExampleMessages(activeCharacterRow[0].cardExampleMessages),
                 portraitPath: activeCharacterRow[0].cardPortraitPath,
                 sourceType: activeCharacterRow[0].cardSourceType,
                 createdAt: activeCharacterRow[0].cardCreatedAt,

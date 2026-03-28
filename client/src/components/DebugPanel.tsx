@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   debugCompleteQuest,
@@ -11,8 +11,77 @@ import {
 } from "./api";
 import { useGameStore } from "./gameStore";
 
+const DEBUG_PANEL_POSITION_KEY = "ellinia-debug-panel-position-v1";
+const DEBUG_PANEL_MARGIN_PX = 16;
+const DEBUG_PANEL_DEFAULT_WIDTH = 340;
+const DEBUG_PANEL_DEFAULT_HEIGHT = 80;
+
+type PanelPosition = {
+  x: number;
+  y: number;
+};
+
+type DragState = {
+  offsetX: number;
+  offsetY: number;
+} | null;
+
+function clampPanelPosition(
+  position: PanelPosition,
+  panelSize: { width: number; height: number }
+): PanelPosition {
+  if (typeof window === "undefined") return position;
+  const maxX = Math.max(
+    DEBUG_PANEL_MARGIN_PX,
+    window.innerWidth - panelSize.width - DEBUG_PANEL_MARGIN_PX
+  );
+  const maxY = Math.max(
+    DEBUG_PANEL_MARGIN_PX,
+    window.innerHeight - panelSize.height - DEBUG_PANEL_MARGIN_PX
+  );
+
+  return {
+    x: Math.min(Math.max(position.x, DEBUG_PANEL_MARGIN_PX), maxX),
+    y: Math.min(Math.max(position.y, DEBUG_PANEL_MARGIN_PX), maxY)
+  };
+}
+
+function readStoredPanelPosition(): PanelPosition | null {
+  if (typeof window === "undefined") return null;
+  const raw = window.localStorage.getItem(DEBUG_PANEL_POSITION_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { x?: number; y?: number };
+    if (typeof parsed.x !== "number" || typeof parsed.y !== "number") return null;
+    return { x: parsed.x, y: parsed.y };
+  } catch {
+    return null;
+  }
+}
+
 export function DebugPanel() {
   const [collapsed, setCollapsed] = useState(true);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const [dragState, setDragState] = useState<DragState>(null);
+  const [position, setPosition] = useState<PanelPosition>(() => {
+    if (typeof window === "undefined") {
+      return {
+        x: DEBUG_PANEL_MARGIN_PX,
+        y: DEBUG_PANEL_MARGIN_PX
+      };
+    }
+    const stored = readStoredPanelPosition();
+    if (stored) {
+      return clampPanelPosition(stored, {
+        width: DEBUG_PANEL_DEFAULT_WIDTH,
+        height: DEBUG_PANEL_DEFAULT_HEIGHT
+      });
+    }
+    return {
+      x: DEBUG_PANEL_MARGIN_PX,
+      y: Math.max(DEBUG_PANEL_MARGIN_PX, window.innerHeight - 120)
+    };
+  });
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hpValue, setHpValue] = useState("1");
@@ -27,6 +96,19 @@ export function DebugPanel() {
 
   if (!import.meta.env.DEV) return null;
   if (!campaignId) return null;
+
+  const panelSize = () => {
+    const rect = panelRef.current?.getBoundingClientRect();
+    return {
+      width: rect?.width ?? DEBUG_PANEL_DEFAULT_WIDTH,
+      height: rect?.height ?? DEBUG_PANEL_DEFAULT_HEIGHT
+    };
+  };
+
+  const persistPanelPosition = (nextPosition: PanelPosition) => {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(DEBUG_PANEL_POSITION_KEY, JSON.stringify(nextPosition));
+  };
 
   const refreshCampaign = async () => {
     const state = await queryClient.fetchQuery({
@@ -49,18 +131,86 @@ export function DebugPanel() {
     }
   };
 
+  const startDrag = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const rect = panelRef.current?.getBoundingClientRect();
+    if (!rect) return;
+
+    setDragState({
+      offsetX: event.clientX - rect.left,
+      offsetY: event.clientY - rect.top
+    });
+    event.preventDefault();
+  };
+
+  useEffect(() => {
+    if (!dragState) return;
+
+    const onMouseMove = (event: MouseEvent) => {
+      const nextPosition = clampPanelPosition(
+        {
+          x: event.clientX - dragState.offsetX,
+          y: event.clientY - dragState.offsetY
+        },
+        panelSize()
+      );
+      setPosition(nextPosition);
+    };
+
+    const stopDrag = () => {
+      setDragState(null);
+      setPosition((currentPosition) => {
+        const clamped = clampPanelPosition(currentPosition, panelSize());
+        persistPanelPosition(clamped);
+        return clamped;
+      });
+    };
+
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", stopDrag);
+    return () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", stopDrag);
+    };
+  }, [dragState]);
+
+  useEffect(() => {
+    const onResize = () => {
+      setPosition((currentPosition) =>
+        clampPanelPosition(currentPosition, panelSize())
+      );
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
   return (
-    <aside className="fixed bottom-4 left-4 z-50 w-[340px] rounded-xl border border-[#5A4A2A] bg-[#11141B]/95 p-3 shadow-2xl shadow-black/60">
-      <button
-        type="button"
-        onClick={() => setCollapsed((value) => !value)}
-        className="ell-btn-secondary w-full px-3 py-2 text-left text-xs font-semibold uppercase tracking-[0.16em]"
+    <aside
+      ref={panelRef}
+      className="fixed z-50 w-[340px] rounded-xl border border-[#5A4A2A] bg-[#11141B]/95 p-3 shadow-2xl shadow-black/60"
+      style={{
+        left: position.x,
+        top: position.y,
+        userSelect: dragState ? "none" : "auto"
+      }}
+    >
+      <div
+        onMouseDown={startDrag}
+        className="mb-1 flex items-center gap-2 rounded border border-[#2A3140] bg-[#141820] px-2 py-1.5 cursor-move"
       >
-        Debug
-      </button>
+        <p className="ell-kicker flex-1">Debug</p>
+        <button
+          type="button"
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={() => setCollapsed((value) => !value)}
+          className="ell-btn-secondary px-3 py-1 text-xs font-semibold uppercase tracking-[0.14em]"
+        >
+          {collapsed ? "Open" : "Hide"}
+        </button>
+      </div>
 
       {collapsed ? null : (
-        <div className="mt-3 space-y-3">
+        <div className="mt-2 space-y-3">
           <div className="space-y-1">
             <p className="ell-kicker">Set HP</p>
             <div className="flex gap-2">

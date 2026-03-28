@@ -194,7 +194,9 @@ async function regenerateExchangeResponse(args: {
         description: characterCards.description,
         scenario: characterCards.scenario,
         backstory: characterCards.backstory,
-        classId: characterCards.classId
+        classId: characterCards.classId,
+        first_message: characterCards.firstMessage,
+        example_messages: characterCards.exampleMessages
       })
       .from(campaignActiveCharacter)
       .innerJoin(characterCards, eq(campaignActiveCharacter.characterCardId, characterCards.id))
@@ -278,6 +280,19 @@ async function regenerateExchangeResponse(args: {
 
   const responseRole = args.exchange.responseMessage.role;
   const responseSpeakerId = args.exchange.responseMessage.speakerId;
+  const activeCharacterCard = activeCharacter
+    ? {
+        id: activeCharacter.id,
+        name: activeCharacter.name,
+        personality: activeCharacter.personality,
+        description: activeCharacter.description,
+        scenario: activeCharacter.scenario,
+        backstory: activeCharacter.backstory,
+        classId: activeCharacter.classId,
+        first_message: activeCharacter.first_message,
+        example_messages: activeCharacter.example_messages ?? ""
+      }
+    : undefined;
   const baseNarrationRequest = narrationRequestSchema.parse({
     resolvedResult: baseResolvedResult(),
     sceneContext: {
@@ -310,7 +325,7 @@ async function regenerateExchangeResponse(args: {
       class: classTemplate.name,
       personality: player.personality
     },
-    activeCharacterCard: activeCharacter ?? undefined,
+    activeCharacterCard,
     companionCards: companions.map((companion) => ({
       id: companion.npcTemplateId,
       name: companion.name,

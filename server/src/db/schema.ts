@@ -143,6 +143,8 @@ export const characterCards = sqliteTable("character_cards", {
   description: text("description").notNull(),
   scenario: text("scenario").notNull(),
   backstory: text("backstory").notNull(),
+  firstMessage: text("first_message").notNull().default(""),
+  exampleMessages: text("example_messages").notNull().default("[]"),
   classId: text("class_id")
     .notNull()
     .references(() => classTemplates.id),

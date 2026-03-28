@@ -1,12 +1,11 @@
 import "dotenv/config";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { sql } from "drizzle-orm";
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import fastifyStatic from "@fastify/static";
-import { db } from "./db/client.js";
+import { ensureSchemaExtensions } from "./db/ensureSchemaExtensions.js";
 import { healthRoute } from "./routes/health.js";
 import { campaignsRoute } from "./routes/campaigns.js";
 import { turnsRoute } from "./routes/turns.js";
@@ -35,6 +34,8 @@ await app.register(fastifyStatic, {
   prefix: "/uploads/"
 });
 
+await ensureSchemaExtensions();
+
 await app.register(healthRoute);
 await app.register(campaignsRoute);
 await app.register(turnsRoute);
@@ -48,15 +49,6 @@ await app.register(systemsRoute);
 if (process.env.NODE_ENV !== "production") {
   await app.register(debugRoute);
 }
-
-await db.run(sql.raw(`
-  CREATE TABLE IF NOT EXISTS campaign_memory_summary (
-    campaign_id TEXT PRIMARY KEY,
-    summary_text TEXT NOT NULL,
-    based_on_turn_number INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL
-  )
-`));
 
 try {
   await app.listen({ port: PORT, host: HOST });

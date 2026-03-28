@@ -134,6 +134,12 @@ export type CampaignIdParam = z.infer<typeof campaignIdParamSchema>;
 export const characterCardSourceTypeSchema = z.enum(["seeded", "user-created"]);
 export type CharacterCardSourceType = z.infer<typeof characterCardSourceTypeSchema>;
 
+export const characterCardExampleMessageSchema = z.object({
+  role: z.string().min(1),
+  content: z.string().min(1)
+});
+export type CharacterCardExampleMessage = z.infer<typeof characterCardExampleMessageSchema>;
+
 export const characterCardSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -142,6 +148,8 @@ export const characterCardSchema = z.object({
   scenario: z.string().min(1),
   backstory: z.string().min(1),
   classId: z.string().min(1),
+  first_message: z.string(),
+  example_messages: z.string(),
   portraitPath: z.string().nullable(),
   sourceType: characterCardSourceTypeSchema,
   createdAt: z.string().min(1),
@@ -247,6 +255,8 @@ export const createCharacterCardBodySchema = z.object({
   scenario: z.string().min(1),
   backstory: z.string().min(1),
   classId: z.string().min(1),
+  first_message: z.string().default(""),
+  example_messages: z.preprocess((value) => value ?? "", z.string()),
   portraitPath: z.string().nullable().optional()
 });
 export type CreateCharacterCardBody = z.infer<typeof createCharacterCardBodySchema>;
@@ -291,7 +301,9 @@ export const activeCharacterCardSchema = z.object({
   description: z.string(),
   scenario: z.string(),
   backstory: z.string(),
-  classId: z.string()
+  classId: z.string(),
+  first_message: z.string(),
+  example_messages: z.string()
 });
 
 export const narrationRequestSchema = z.object({

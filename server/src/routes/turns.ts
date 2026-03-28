@@ -1,5 +1,5 @@
 import { and, desc, eq, sql } from "drizzle-orm";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import {
   narrationRequestSchema,
   campaignIdParamSchema,
@@ -30,7 +30,7 @@ import {
   turnHistory,
   unlockedSkills
 } from "../db/schema.js";
-import { narrate } from "../llm/narrate.js";
+import { narrateStream } from "../llm/narrate.js";
 import { persistResolution, resolve } from "../engine/resolve.js";
 import { routeTurn } from "../llm/turnRouter.js";
 import { chooseSpeaker } from "../llm/speakerGovernance.js";
@@ -52,6 +52,17 @@ type LocationReference = {
   name: string;
 };
 
+type TurnDonePayload = {
+  resolvedResult: ResolvedResult;
+  narration: string;
+  replyRole?: "narrator" | "char";
+  replySpeakerId?: string | null;
+  routeResult: TurnRouteResult;
+  inputMode: TurnInputMode;
+  success?: boolean;
+  rejectionReason?: string | null;
+};
+
 function deathResponse(playerName: string) {
   return {
     success: false,
@@ -63,6 +74,49 @@ function deathResponse(playerName: string) {
 function nonEmptyContent(value: string | null | undefined, fallback: string) {
   const trimmed = value?.trim();
   return trimmed && trimmed.length > 0 ? trimmed : fallback;
+}
+
+function beginNarrationSse(request: FastifyRequest, reply: FastifyReply) {
+  const originHeader = request.headers.origin;
+  const accessControlAllowOrigin =
+    typeof originHeader === "string" && originHeader.trim().length > 0
+      ? originHeader
+      : undefined;
+
+  const sseHeaders: Record<string, string> = {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+    Vary: "Origin"
+  };
+  if (accessControlAllowOrigin) {
+    sseHeaders["Access-Control-Allow-Origin"] = accessControlAllowOrigin;
+  }
+
+  reply.hijack();
+  reply.raw.writeHead(200, sseHeaders);
+  reply.raw.flushHeaders?.();
+}
+
+function writeNarrationSse(reply: FastifyReply, event: string, payload: Record<string, unknown>) {
+  if (reply.raw.writableEnded || reply.raw.destroyed) return;
+  reply.raw.write(`event: ${event}\n`);
+  reply.raw.write(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+function closeNarrationSse(reply: FastifyReply) {
+  if (reply.raw.writableEnded || reply.raw.destroyed) return;
+  reply.raw.end();
+}
+
+function finalizeStreamNarration(narration: string, aborted: boolean): string {
+  return nonEmptyContent(
+    narration,
+    aborted
+      ? "The response trails off before the thought is finished."
+      : "The action resolves."
+  );
 }
 
 function bridgeNarration(args: {
@@ -368,6 +422,57 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
     const { id } = paramsResult.data;
     const intent = bodyResult.data;
     const inputMode = normalizeInputMode(intent);
+    let streamStarted = false;
+    let activeNarrationAbortController: AbortController | null = null;
+    let responseClosed = false;
+
+    reply.raw.once("close", () => {
+      responseClosed = true;
+      activeNarrationAbortController?.abort();
+    });
+
+    const streamNarrationForTurn = async (args: {
+      narrationRequest: Parameters<typeof narrateStream>[0];
+      replyRole: "narrator" | "char";
+      replySpeakerId?: string | null;
+    }) => {
+      if (!streamStarted) {
+        beginNarrationSse(request, reply);
+        streamStarted = true;
+      }
+      writeNarrationSse(reply, "ready", {
+        replyRole: args.replyRole,
+        replySpeakerId: args.replySpeakerId ?? null
+      });
+
+      const abortController = new AbortController();
+      activeNarrationAbortController = abortController;
+      try {
+        return await narrateStream(args.narrationRequest, {
+          signal: abortController.signal,
+          onToken: (token) => {
+            if (!token) return;
+            writeNarrationSse(reply, "token", { token });
+          }
+        });
+      } finally {
+        if (activeNarrationAbortController === abortController) {
+          activeNarrationAbortController = null;
+        }
+      }
+    };
+
+    const finalizeTurnResponse = (payload: TurnDonePayload) => {
+      if (!streamStarted) {
+        return reply.status(200).send(payload);
+      }
+
+      if (!responseClosed && !reply.raw.writableEnded && !reply.raw.destroyed) {
+        writeNarrationSse(reply, "done", payload);
+      }
+      closeNarrationSse(reply);
+      return;
+    };
 
     try {
       const [campaign] = await db
@@ -549,7 +654,9 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
           description: characterCards.description,
           scenario: characterCards.scenario,
           backstory: characterCards.backstory,
-          classId: characterCards.classId
+          classId: characterCards.classId,
+          first_message: characterCards.firstMessage,
+          example_messages: characterCards.exampleMessages
         })
         .from(campaignActiveCharacter)
         .innerJoin(characterCards, eq(campaignActiveCharacter.characterCardId, characterCards.id))
@@ -673,7 +780,9 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
                 description: activeCharacterRow.description,
                 scenario: activeCharacterRow.scenario,
                 backstory: activeCharacterRow.backstory,
-                classId: activeCharacterRow.classId
+                classId: activeCharacterRow.classId,
+                first_message: activeCharacterRow.first_message,
+                example_messages: activeCharacterRow.example_messages ?? ""
               }
             : undefined,
           companionCards: companions.map((companion) => ({
@@ -699,7 +808,15 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
           }
         });
 
-        const narration = await narrate(narrationRequest);
+        const streamedNarration = await streamNarrationForTurn({
+          narrationRequest,
+          replyRole: speakerDecision.responseRole,
+          replySpeakerId: speakerDecision.responseSpeakerId
+        });
+        const narration = finalizeStreamNarration(
+          streamedNarration.narration,
+          streamedNarration.aborted
+        );
 
         await db.insert(turnHistory).values({
           id: crypto.randomUUID(),
@@ -734,7 +851,7 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
           }
         });
 
-        return reply.status(200).send({
+        return finalizeTurnResponse({
           resolvedResult: toBaseResolvedResult(),
           narration,
           replyRole: speakerDecision.responseRole,
@@ -1043,7 +1160,9 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
               description: activeCharacterRow.description,
               scenario: activeCharacterRow.scenario,
               backstory: activeCharacterRow.backstory,
-              classId: activeCharacterRow.classId
+              classId: activeCharacterRow.classId,
+              first_message: activeCharacterRow.first_message,
+              example_messages: activeCharacterRow.example_messages ?? ""
             }
           : undefined,
         replyMode: speakerDecision.responseRole === "char" ? "char-primary" : "narrator-primary",
@@ -1070,7 +1189,15 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         }
       });
 
-      const narration = await narrate(narrationRequest);
+      const streamedNarration = await streamNarrationForTurn({
+        narrationRequest,
+        replyRole: speakerDecision.responseRole,
+        replySpeakerId: speakerDecision.responseSpeakerId
+      });
+      const narration = finalizeStreamNarration(
+        streamedNarration.narration,
+        streamedNarration.aborted
+      );
 
       await db.insert(turnHistory).values({
         id: crypto.randomUUID(),
@@ -1105,7 +1232,7 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         }
       });
 
-      return reply.status(200).send({
+      return finalizeTurnResponse({
         resolvedResult: resolution.resolvedResult,
         narration,
         replyRole: speakerDecision.responseRole,
@@ -1115,6 +1242,11 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
       });
     } catch (error) {
       request.log.error(error);
+      if (streamStarted) {
+        writeNarrationSse(reply, "error", { error: "Failed to process turn." });
+        closeNarrationSse(reply);
+        return;
+      }
       return reply.status(500).send({ error: "Failed to process turn." });
     }
   });

@@ -12,12 +12,14 @@ import {
   getItemTemplates,
   getQuestTemplates,
   getSkillTemplates,
-  postTurn,
+  postTurnStream,
   talkToCompanion,
+  type TurnPartialStreamResult,
   uploadCompanionPortrait,
   uploadPortrait
 } from "./api";
 import { useGameStore } from "./gameStore";
+import { isAbortError, useStream } from "../hooks/useStream";
 
 const itemTypeIcons: Record<string, string> = {
   weapon: "https://game-icons.net/1x1/lorc/broadsword.svg",
@@ -80,6 +82,7 @@ type ActiveEnemy = {
 };
 
 export function HudPanel() {
+  const stream = useStream();
   const queryClient = useQueryClient();
   const campaignId = useGameStore((state) => state.campaignId);
   const campaignState = useGameStore((state) => state.campaignState);
@@ -89,12 +92,19 @@ export function HudPanel() {
   const controlsDisabled = useGameStore((state) => state.controlsDisabled);
   const isTurnProcessing = useGameStore((state) => state.isTurnProcessing);
   const setTurnProcessing = useGameStore((state) => state.setTurnProcessing);
+  const startStreamingTurn = useGameStore((state) => state.startStreamingTurn);
+  const setStreamingAssistantIdentity = useGameStore((state) => state.setStreamingAssistantIdentity);
+  const appendStreamingNarrationToken = useGameStore((state) => state.appendStreamingNarrationToken);
+  const completeStreamingTurn = useGameStore((state) => state.completeStreamingTurn);
+  const discardStreamingTurn = useGameStore((state) => state.discardStreamingTurn);
+  const setActiveStreamCancel = useGameStore((state) => state.setActiveStreamCancel);
   const sections = useGameStore((state) => state.sections);
   const toggleSection = useGameStore((state) => state.toggleSection);
   const [showVictory, setShowVictory] = useState(false);
   const [inventoryOpen, setInventoryOpen] = useState(false);
   const [craftingOpen, setCraftingOpen] = useState(false);
   const [companionManagerOpen, setCompanionManagerOpen] = useState(false);
+  const [streamWarning, setStreamWarning] = useState<string | null>(null);
   const [selectedInventoryId, setSelectedInventoryId] = useState<string | null>(null);
   const playerPortraitInputRef = useRef<HTMLInputElement>(null);
   const companionPortraitRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -234,40 +244,89 @@ export function HudPanel() {
     return;
   }, [scene?.inCombat]);
 
+  type StreamedTurnMutationResult = Awaited<ReturnType<typeof postTurnStream>> | { aborted: true };
+  type CompletedTurnResult = Exclude<
+    StreamedTurnMutationResult,
+    { aborted: true } | TurnPartialStreamResult
+  >;
+
   const actionMutation = useMutation({
-    mutationFn: async (intent: PlayerIntent) => {
+    mutationFn: async (intent: PlayerIntent): Promise<StreamedTurnMutationResult> => {
       if (!campaignId) throw new Error("No campaign loaded.");
-      return postTurn(campaignId, intent);
+      startStreamingTurn(intent.rawText ?? `Action: ${intent.actionType}`);
+      setActiveStreamCancel(stream.cancel);
+      try {
+        return await stream.run((signal) =>
+          postTurnStream(campaignId, intent, {
+            signal,
+            onReady: (payload) => {
+              setStreamingAssistantIdentity(payload.replyRole ?? "narrator", payload.replySpeakerId ?? null);
+            },
+            onToken: (token) => {
+              appendStreamingNarrationToken(token);
+            }
+          })
+        );
+      } catch (error) {
+        if (isAbortError(error)) {
+          return { aborted: true };
+        }
+        discardStreamingTurn();
+        throw error;
+      } finally {
+        setActiveStreamCancel(null);
+      }
     },
     onMutate: async () => {
+      setStreamWarning(null);
       setTurnProcessing(true);
     },
-    onSuccess: async (data, intent) => {
-      if (data.rejectionReason === "death") {
-        addStoryEntry("Game Over", data.narration);
-        setGameOver(true);
-      } else if (data.narration.trim().length > 0) {
-        addStoryEntry(
-          intent.rawText ?? `Action: ${intent.actionType}`,
-          data.narration,
-          "resolvedResult" in data ? data.resolvedResult : null,
-          {
-            role: "replyRole" in data ? data.replyRole ?? "narrator" : "narrator",
-            speakerId: "replySpeakerId" in data ? data.replySpeakerId ?? null : null
-          }
-        );
+    onSuccess: async (data) => {
+      if ("aborted" in data && data.aborted) {
+        completeStreamingTurn();
+        if (campaignId) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          await refreshCampaignState();
+        }
+        return;
       }
 
-      if (!campaignId) return;
-      await queryClient.invalidateQueries({ queryKey: ["campaign", campaignId] });
-      const refreshedState = await queryClient.fetchQuery({
-        queryKey: ["campaign", campaignId],
-        queryFn: () => getCampaignState(campaignId)
-      });
-      updateCampaignState(refreshedState);
+      if ("partial" in data && data.partial) {
+        const partialData = data as TurnPartialStreamResult;
+        completeStreamingTurn({
+          narration: partialData.narration,
+          role: partialData.replyRole ?? "narrator",
+          speakerId: partialData.replySpeakerId ?? null
+        });
+        setStreamWarning(partialData.warning);
+        await refreshCampaignState();
+        return;
+      }
+
+      const turnData = data as CompletedTurnResult;
+
+      if (turnData.narration.trim().length > 0 || turnData.rejectionReason === "death") {
+        completeStreamingTurn({
+          narration: turnData.narration,
+          role: "replyRole" in turnData ? turnData.replyRole ?? "narrator" : "narrator",
+          speakerId: "replySpeakerId" in turnData ? turnData.replySpeakerId ?? null : null
+        });
+      } else {
+        discardStreamingTurn();
+      }
+
+      if (turnData.rejectionReason === "death") {
+        setGameOver(true);
+      }
+      await refreshCampaignState();
+    },
+    onError: () => {
+      setStreamWarning(null);
+      discardStreamingTurn();
     },
     onSettled: () => {
       setTurnProcessing(false);
+      setActiveStreamCancel(null);
     }
   });
 
@@ -359,6 +418,11 @@ export function HudPanel() {
       {showVictory ? (
         <div className="mb-3 rounded-lg border border-emerald-700/60 bg-emerald-950/30 p-3 text-sm text-emerald-200">
           Victory
+        </div>
+      ) : null}
+      {streamWarning ? (
+        <div className="mb-3 rounded-lg border border-[#5A4A2A] bg-[#2B2112] p-3 text-sm text-[#E3C98B]">
+          {streamWarning}
         </div>
       ) : null}
 
