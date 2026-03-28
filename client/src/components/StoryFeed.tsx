@@ -11,7 +11,6 @@ import {
   getClasses,
   retryLastResponse,
   selectResponseVariant,
-  setActiveCharacter,
   updateCharacterCard
 } from "./api";
 import { useGameStore } from "./gameStore";
@@ -113,7 +112,7 @@ export function StoryFeed() {
   const isAwaitingNarrationToken = useGameStore((state) => state.isAwaitingNarrationToken);
   const containerRef = useRef<HTMLDivElement>(null);
   const previousLengthRef = useRef(0);
-  const activeCharacter = campaignState?.activeCharacter?.characterCard ?? null;
+  const threadCharacter = campaignState?.characterCard ?? null;
   const [isCreateCharacterModalOpen, setIsCreateCharacterModalOpen] = useState(false);
   const [isEditCharacterModalOpen, setIsEditCharacterModalOpen] = useState(false);
   const [createCharacterForm, setCreateCharacterForm] = useState({
@@ -178,19 +177,19 @@ export function StoryFeed() {
     setIsCreateCharacterModalOpen(false);
   };
 
-  const openEditActiveCharacterModal = () => {
-    if (!activeCharacter) return;
+  const openEditThreadCharacterModal = () => {
+    if (!threadCharacter) return;
     setCharacterManagerError(null);
-    setEditingCharacterCardId(activeCharacter.id);
+    setEditingCharacterCardId(threadCharacter.id);
     setEditCharacterForm({
-      name: toSafeString(activeCharacter.name),
-      personality: toSafeString(activeCharacter.personality),
-      description: toSafeString(activeCharacter.description),
-      scenario: toSafeString(activeCharacter.scenario),
-      backstory: toSafeString(activeCharacter.backstory),
-      classId: toSafeString(activeCharacter.classId),
-      first_message: toSafeString(activeCharacter.first_message),
-      example_messages: normalizeExampleMessagesInput(activeCharacter.example_messages)
+      name: toSafeString(threadCharacter.name),
+      personality: toSafeString(threadCharacter.personality),
+      description: toSafeString(threadCharacter.description),
+      scenario: toSafeString(threadCharacter.scenario),
+      backstory: toSafeString(threadCharacter.backstory),
+      classId: toSafeString(threadCharacter.classId),
+      first_message: toSafeString(threadCharacter.first_message),
+      example_messages: normalizeExampleMessagesInput(threadCharacter.example_messages)
     });
     setIsEditCharacterModalOpen(true);
   };
@@ -210,13 +209,6 @@ export function StoryFeed() {
     updateCampaignState(refreshedState);
   };
 
-  const setActiveCharacterMutation = useMutation({
-    mutationFn: async (characterCardId: string | null) => {
-      if (!campaignId) throw new Error("No campaign loaded.");
-      return setActiveCharacter(campaignId, { characterCardId });
-    },
-    onSuccess: refreshCampaignState
-  });
   const createCharacterCardMutation = useMutation({
     mutationFn: async () => {
       const name = toSafeString(createCharacterForm.name).trim();
@@ -255,13 +247,13 @@ export function StoryFeed() {
   });
   const deleteCharacterCardMutation = useMutation({
     mutationFn: async (cardId: string) => deleteCharacterCard(cardId),
-    onSuccess: async (response, cardId) => {
+    onSuccess: async (_, cardId) => {
       setCharacterManagerError(null);
       if (editingCharacterCardId === cardId) {
         closeEditCharacterModal();
       }
       await queryClient.invalidateQueries({ queryKey: ["character-cards"] });
-      if (campaignId && (response.clearedActiveCampaignIds.includes(campaignId) || activeCharacter?.id === cardId)) {
+      if (campaignId && threadCharacter?.id === cardId) {
         await refreshCampaignState();
       }
     },
@@ -379,29 +371,19 @@ export function StoryFeed() {
       className={`ell-panel min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-6 ${isTurnProcessing ? "animate-pulse-soft" : ""}`}
     >
       <article className="mb-4 rounded-lg border border-[#2A3140] bg-[#11151D] p-3">
-        <p className="ell-kicker mb-2">ACTIVE CHARACTER</p>
+        <p className="ell-kicker mb-2">CAMPAIGN CHARACTER</p>
         <div className="flex items-center gap-3">
-          <select
-            value={activeCharacter?.id ?? ""}
-            onChange={(event) =>
-              setActiveCharacterMutation.mutate(event.target.value.trim() ? event.target.value : null)
-            }
-            disabled={setActiveCharacterMutation.isPending || characterCardsQuery.isLoading}
-            className="w-full max-w-[320px] rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-sm text-[#F2EEE6] disabled:opacity-60"
-          >
-            <option value="">Narrator Only</option>
-            {(characterCardsQuery.data ?? []).map((card) => (
-              <option key={card.id} value={card.id}>
-                {card.name}
-              </option>
-            ))}
-          </select>
+          <div className="w-full max-w-[320px] rounded border border-[#2A3140] bg-[#0B0D12] px-2 py-1.5 text-sm text-[#F2EEE6]">
+            {threadCharacter?.name ?? "No character selected"}
+          </div>
           <p className="text-xs text-[#8E877B]">
-            {activeCharacter ? `Current: ${activeCharacter.name}` : "Current: Narrator"}
+            {threadCharacter
+              ? "Current character for this thread (change from campaign settings/creation)."
+              : "This campaign is missing a character owner."}
           </p>
         </div>
-        {activeCharacter ? (
-          <p className="mt-2 text-xs italic text-[#C8C0B2]">{activeCharacter.personality}</p>
+        {threadCharacter ? (
+          <p className="mt-2 text-xs italic text-[#C8C0B2]">{threadCharacter.personality}</p>
         ) : null}
         {characterCardsQuery.error ? (
           <p className="mt-2 text-xs text-[#E2A8AD]">Could not load character cards.</p>
@@ -417,15 +399,15 @@ export function StoryFeed() {
           </button>
           <span
             className="inline-block"
-            title={activeCharacter ? "Edit active character" : "Set an active character to edit"}
+            title={threadCharacter ? "Edit thread character" : "Set a thread character to edit"}
           >
             <button
               type="button"
-              onClick={openEditActiveCharacterModal}
-              disabled={!activeCharacter || updateCharacterCardMutation.isPending}
+              onClick={openEditThreadCharacterModal}
+              disabled={!threadCharacter || updateCharacterCardMutation.isPending}
               className="rounded border border-[#2A3B4A] bg-[#10202A] px-2 py-1 text-[10px] uppercase tracking-[0.1em] text-[#A9CCDD] disabled:cursor-not-allowed disabled:opacity-60"
             >
-              Edit Active Character
+              Edit Thread Character
             </button>
           </span>
         </div>
@@ -444,24 +426,16 @@ export function StoryFeed() {
                   <p className="truncate text-xs text-[#F2EEE6]">{card.name}</p>
                   <p className="text-[10px] text-[#8E877B]">
                     {classNameById.get(card.classId) ?? card.classId}
-                    {activeCharacter?.id === card.id ? " (Active)" : ""}
+                    {threadCharacter?.id === card.id ? " (Current Character)" : ""}
                   </p>
                 </div>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    onClick={() => setActiveCharacterMutation.mutate(card.id)}
-                    disabled={setActiveCharacterMutation.isPending}
-                    className="rounded border border-[#2A3140] bg-[#141820] px-2 py-1 text-[10px] uppercase tracking-[0.1em] text-[#C8C0B2] disabled:opacity-60"
-                  >
-                    Set
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => {
                       const confirmed = window.confirm(
-                        activeCharacter?.id === card.id
-                          ? "Delete this active character card? Active character will be cleared."
+                        threadCharacter?.id === card.id
+                          ? "Delete this character card? Linked campaigns must be reassigned first."
                           : "Delete this character card?"
                       );
                       if (!confirmed) return;
@@ -623,7 +597,7 @@ char: You'd best keep moving then.`}
           <div className="w-full max-w-3xl rounded border border-[#2A3140] bg-[#0F131A] p-4 shadow-xl">
             <div className="mb-3 flex items-center justify-between">
               <p className="text-[10px] uppercase tracking-[0.14em] text-[#8E877B]">
-                Edit Active Character
+                Edit Thread Character
               </p>
               <button
                 type="button"
@@ -766,7 +740,7 @@ char: You'd best keep moving then.`}
               ? (entry.speakerId
                   ? characterNameById.get(entry.speakerId) ?? companionNameByNpcId.get(entry.speakerId)
                   : undefined) ??
-                activeCharacter?.name ??
+                threadCharacter?.name ??
                 style.label
               : style.label;
 

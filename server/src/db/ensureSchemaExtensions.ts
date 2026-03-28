@@ -98,6 +98,20 @@ export async function ensureSchemaExtensions() {
     )
   `));
 
+  await db.run(sql.raw(`
+    CREATE TABLE IF NOT EXISTS persona_profiles (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      personality TEXT NOT NULL,
+      description TEXT NOT NULL,
+      scenario TEXT NOT NULL,
+      backstory TEXT NOT NULL,
+      class_id TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL
+    )
+  `));
+
   await db.run(
     sql.raw(
       "ALTER TABLE locations ADD COLUMN crafting_stations TEXT NOT NULL DEFAULT '[]'"
@@ -112,6 +126,12 @@ export async function ensureSchemaExtensions() {
   await db.run(
     sql.raw("ALTER TABLE campaigns ADD COLUMN active_preset_id TEXT")
   ).catch(() => undefined);
+  await db.run(
+    sql.raw("ALTER TABLE campaigns ADD COLUMN character_card_id TEXT")
+  ).catch(() => undefined);
+  await db.run(sql.raw("ALTER TABLE campaigns ADD COLUMN persona_id TEXT")).catch(
+    () => undefined
+  );
   await db.run(sql.raw("ALTER TABLE player_state ADD COLUMN portrait_path TEXT")).catch(
     () => undefined
   );
@@ -194,6 +214,62 @@ export async function ensureSchemaExtensions() {
         WHEN id IN ('henesys-town') THEN 1
         ELSE coalesce(rest_eligible, 0)
       END
+    `)
+  ).catch(() => undefined);
+
+  await db.run(
+    sql.raw(`
+      UPDATE campaigns
+      SET character_card_id = (
+        SELECT cac.character_card_id
+        FROM campaign_active_character cac
+        WHERE cac.campaign_id = campaigns.id
+      )
+      WHERE character_card_id IS NULL
+        AND EXISTS (
+          SELECT 1
+          FROM campaign_active_character cac
+          WHERE cac.campaign_id = campaigns.id
+        )
+    `)
+  ).catch(() => undefined);
+
+  await db.run(
+    sql.raw(`
+      INSERT INTO persona_profiles (
+        id,
+        name,
+        personality,
+        description,
+        scenario,
+        backstory,
+        class_id
+      )
+      SELECT
+        'migrated-' || ps.campaign_id,
+        ps.name,
+        ps.personality,
+        ps.description,
+        ps.scenario,
+        ps.backstory,
+        ps.class_id
+      FROM player_state ps
+      JOIN campaigns c ON c.id = ps.campaign_id
+      WHERE c.persona_id IS NULL
+      ON CONFLICT(id) DO NOTHING
+    `)
+  ).catch(() => undefined);
+
+  await db.run(
+    sql.raw(`
+      UPDATE campaigns
+      SET persona_id = 'migrated-' || campaigns.id
+      WHERE persona_id IS NULL
+        AND EXISTS (
+          SELECT 1
+          FROM player_state ps
+          WHERE ps.campaign_id = campaigns.id
+        )
     `)
   ).catch(() => undefined);
 }

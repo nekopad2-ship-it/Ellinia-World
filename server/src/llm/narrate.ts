@@ -98,9 +98,21 @@ Avoid repeating sentence fragments or sentence structure from the prior variants
 ${snippets}`;
 }
 
-function formatActiveCharacterBlock(request: NarrationRequest): string {
-  if (!request.activeCharacterCard) return "Active character: null";
-  return `Active character profile: ${JSON.stringify({
+function formatExampleMessagesForPrompt(request: NarrationRequest): string {
+  const activeCharacter = request.activeCharacterCard;
+  if (!activeCharacter) return "none";
+  const exampleMessages = activeCharacter.example_messages ?? "";
+  return exampleMessages.trim().length > 0 ? exampleMessages : "none";
+}
+
+function formatPersonaProfileBlock(request: NarrationRequest): string {
+  if (!request.personaProfile) return "No attached persona profile.";
+  return JSON.stringify(request.personaProfile);
+}
+
+function formatCampaignCharacterBlock(request: NarrationRequest): string {
+  if (!request.activeCharacterCard) return "No campaign character selected.";
+  return `Profile: ${JSON.stringify({
     id: request.activeCharacterCard.id,
     name: request.activeCharacterCard.name,
     personality: request.activeCharacterCard.personality,
@@ -109,15 +121,40 @@ function formatActiveCharacterBlock(request: NarrationRequest): string {
     backstory: request.activeCharacterCard.backstory,
     classId: request.activeCharacterCard.classId
   })}
-Active character first_message: ${JSON.stringify(request.activeCharacterCard.first_message)}
-Active character example_messages: ${JSON.stringify(request.activeCharacterCard.example_messages)}`;
+first_message: ${JSON.stringify(request.activeCharacterCard.first_message)}
+example_messages: ${JSON.stringify(request.activeCharacterCard.example_messages)}`;
 }
 
-function formatExampleMessagesForPrompt(request: NarrationRequest): string {
-  const activeCharacter = request.activeCharacterCard;
-  if (!activeCharacter) return "none";
-  const exampleMessages = activeCharacter.example_messages ?? "";
-  return exampleMessages.trim().length > 0 ? exampleMessages : "none";
+function buildLayeredPromptContext(
+  request: NarrationRequest,
+  narratorSystemPrompt: string,
+  options?: NarrationGenerationOptions
+): string {
+  return `[LAYER 1 - SYSTEM PRESET]
+${narratorSystemPrompt}
+
+[LAYER 2 - WORLD / SYSTEM RULES]
+- Never invent mechanics or outcomes not in resolved backend data.
+- Keep continuity with scene state, memory context, and recent turns.
+- Never output raw game internals (dice, cooldowns, token counts).
+
+[LAYER 3 - ATTACHED PERSONA PROFILE]
+${formatPersonaProfileBlock(request)}
+
+[LAYER 4 - CAMPAIGN CHARACTER CARD]
+${formatCampaignCharacterBlock(request)}
+
+[LAYER 5 - CONVERSATION STATE / HISTORY]
+Scene: ${JSON.stringify(request.sceneContext)}
+Companions present: ${JSON.stringify(request.companionCards)}
+Recent history: ${JSON.stringify(request.recentHistory)}
+Input mode: ${request.inputMode ?? "unknown"}
+Resolved mode: ${request.resolvedMode ?? "mechanical"}
+Latest player utterance: ${JSON.stringify(request.playerUtterance ?? "")}
+
+[MEMORY CONTEXT]
+${formatMemoryBlock(request)}
+${formatRetryGuidanceBlock(options)}`;
 }
 
 async function resolveNarratorSystemPrompt(campaignId?: string): Promise<string> {
@@ -155,19 +192,7 @@ function buildNarratorPrompt(
       ? `This is a conversation-first turn. The player's latest utterance is: ${JSON.stringify(request.playerUtterance ?? "")}
 Respond as in-world dialogue/exposition continuity without inventing mechanics or outcomes.`
       : "Narrate the already-resolved backend outcome.";
-  return `[SYSTEM]
-${narratorSystemPrompt}
-
-[CONTEXT]
-Scene: ${JSON.stringify(request.sceneContext)}
-Player: ${JSON.stringify(request.playerCard)}
-${formatActiveCharacterBlock(request)}
-Companions present: ${JSON.stringify(request.companionCards)}
-Recent history: ${JSON.stringify(request.recentHistory)}
-Input mode: ${request.inputMode ?? "unknown"}
-Resolved mode: ${request.resolvedMode ?? "mechanical"}
-${formatMemoryBlock(request)}
-${formatRetryGuidanceBlock(options)}
+  return `${buildLayeredPromptContext(request, narratorSystemPrompt, options)}
 
 [RESOLVED RESULT]
 ${JSON.stringify(request.resolvedResult)}
@@ -197,7 +222,10 @@ function buildCharPrompt(
     return buildNarratorPrompt(request, narratorSystemPrompt, options);
   }
 
-  return `[SYSTEM]
+  return `[LAYERED CONTEXT]
+${buildLayeredPromptContext(request, narratorSystemPrompt, options)}
+
+[CHARACTER REPLY MODE]
 You are ${activeCharacter.name}, the active roleplay character in Ellinia.
 This is a chat-style in-character reply to the player, not detached narration.
 You are physically present in this interaction by default.
@@ -216,39 +244,12 @@ Do not:
 - Invent mechanics or outcomes not present in resolved backend results.
 - Mention dice, numbers, cooldowns, or system internals.
 
-[ACTIVE CHARACTER PROFILE]
-${JSON.stringify(activeCharacter)}
-
-[ACTIVE CHARACTER OPENING]
-first_message: ${JSON.stringify(activeCharacter.first_message)}
-
-[ACTIVE CHARACTER FEW-SHOT]
-Use these as voice/style anchors, not as rigid templates:
-${formatExampleMessagesForPrompt(request)}
-
-[PLAYER CARD]
-${JSON.stringify(request.playerCard)}
-
-[SCENE CONTEXT]
-${JSON.stringify(request.sceneContext)}
-
-[INPUT CONTEXT]
-Input mode: ${request.inputMode ?? "unknown"}
-Resolved mode: ${request.resolvedMode ?? "conversation"}
-Latest player utterance: ${JSON.stringify(request.playerUtterance ?? "")}
-
-[MEMORY CONTEXT]
-${formatMemoryBlock(request)}
-${formatRetryGuidanceBlock(options)}
-
-[COMPANIONS PRESENT]
-${JSON.stringify(request.companionCards)}
-
-[RECENT HISTORY]
-${JSON.stringify(request.recentHistory)}
-
 [RESOLVED RESULT]
 ${JSON.stringify(request.resolvedResult)}
+
+[VOICE ANCHORS]
+first_message: ${JSON.stringify(activeCharacter.first_message)}
+example_messages: ${formatExampleMessagesForPrompt(request)}
 
 [OUTPUT REQUIREMENTS]
 - Produce one in-character message from ${activeCharacter.name}.
@@ -259,7 +260,7 @@ ${JSON.stringify(request.resolvedResult)}
 ${hasCraftChange ? "- If this turn is crafting, reference forge/alchemy sensations from your own perspective." : ""}`;
 }
 
-function buildPrompt(
+export function buildPrompt(
   request: NarrationRequest,
   narratorSystemPrompt: string,
   options?: NarrationGenerationOptions

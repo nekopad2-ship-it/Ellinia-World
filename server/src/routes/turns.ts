@@ -10,7 +10,6 @@ import {
 } from "@ellinia/shared";
 import { db } from "../db/client.js";
 import {
-  campaignActiveCharacter,
   campaignMemorySummary,
   campaigns,
   characterCards,
@@ -22,6 +21,7 @@ import {
   locations,
   monsterTemplates,
   npcTemplates,
+  personaProfiles,
   playerState,
   questProgress,
   questTemplates,
@@ -778,13 +778,25 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
 
     try {
       const [campaign] = await db
-        .select({ id: campaigns.id, name: campaigns.name })
+        .select({
+          id: campaigns.id,
+          name: campaigns.name,
+          characterCardId: campaigns.characterCardId,
+          personaId: campaigns.personaId
+        })
         .from(campaigns)
         .where(eq(campaigns.id, id))
         .limit(1);
 
       if (!campaign) {
         return reply.status(404).send({ error: "Campaign not found." });
+      }
+      if (!campaign.characterCardId) {
+        return reply.status(409).send({
+          code: "campaign_character_required",
+          error:
+            "This campaign has no selected character thread owner. Attach a character to continue."
+        });
       }
 
       const [player] = await db
@@ -990,10 +1002,37 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
           first_message: characterCards.firstMessage,
           example_messages: characterCards.exampleMessages
         })
-        .from(campaignActiveCharacter)
-        .innerJoin(characterCards, eq(campaignActiveCharacter.characterCardId, characterCards.id))
-        .where(eq(campaignActiveCharacter.campaignId, id))
+        .from(characterCards)
+        .where(eq(characterCards.id, campaign.characterCardId))
         .limit(1);
+      if (!activeCharacterRow) {
+        return reply.status(409).send({
+          code: "campaign_character_missing",
+          error: "Selected campaign character card could not be found."
+        });
+      }
+      const [campaignPersonaRow] =
+        campaign.personaId == null
+          ? []
+          : await db
+              .select({
+                id: personaProfiles.id,
+                name: personaProfiles.name,
+                personality: personaProfiles.personality,
+                description: personaProfiles.description,
+                scenario: personaProfiles.scenario,
+                backstory: personaProfiles.backstory,
+                classId: personaProfiles.classId
+              })
+              .from(personaProfiles)
+              .where(eq(personaProfiles.id, campaign.personaId))
+              .limit(1);
+      const personaIdentityName = campaignPersonaRow?.name ?? player.name;
+      const personaIdentityClassId = campaignPersonaRow?.classId ?? player.classId;
+      const personaIdentityClassName =
+        campaignPersonaRow?.classId && campaignPersonaRow.classId !== player.classId
+          ? campaignPersonaRow.classId
+          : classTemplate.name;
 
       const routeResult = await routeTurn({
         intent: {
@@ -1069,9 +1108,9 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
         const memoryContext = buildMemoryContext({
           locationId: scene.locationId,
           locationName: location.name,
-          playerName: player.name,
-          playerClassId: player.classId,
-          playerClassName: classTemplate.name,
+          playerName: personaIdentityName,
+          playerClassId: personaIdentityClassId,
+          playerClassName: personaIdentityClassName,
           playerClassIsSupport: classTemplate.isSupport,
           activeCharacterName: activeCharacterRow?.name,
           activeCharacterClassId: activeCharacterRow?.classId,
@@ -1105,11 +1144,17 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
             .slice()
             .reverse()
             .map((turn) => `Turn ${turn.turnNumber}: ${turn.playerInput}\n${turn.narration}`),
-          playerCard: {
-            name: player.name,
-            class: classTemplate.name,
-            personality: player.personality
-          },
+          personaProfile: campaignPersonaRow
+            ? {
+                id: campaignPersonaRow.id,
+                name: campaignPersonaRow.name,
+                personality: campaignPersonaRow.personality,
+                description: campaignPersonaRow.description,
+                scenario: campaignPersonaRow.scenario,
+                backstory: campaignPersonaRow.backstory,
+                classId: campaignPersonaRow.classId
+              }
+            : undefined,
           activeCharacterCard: activeCharacterRow
             ? {
                 id: activeCharacterRow.id,
@@ -1516,9 +1561,9 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
       const memoryContext = buildMemoryContext({
         locationId: resolution.updatedScene.locationId,
         locationName: location.name,
-        playerName: resolution.updatedPlayer.name,
-        playerClassId: player.classId,
-        playerClassName: classTemplate.name,
+        playerName: personaIdentityName,
+        playerClassId: personaIdentityClassId,
+        playerClassName: personaIdentityClassName,
         playerClassIsSupport: classTemplate.isSupport,
         activeCharacterName: activeCharacterRow?.name,
         activeCharacterClassId: activeCharacterRow?.classId,
@@ -1566,11 +1611,17 @@ export const turnsRoute: FastifyPluginAsync = async (app) => {
           .slice()
           .reverse()
           .map((turn) => `Turn ${turn.turnNumber}: ${turn.playerInput}\n${turn.narration}`),
-        playerCard: {
-          name: resolution.updatedPlayer.name,
-          class: classTemplate.name,
-          personality: resolution.updatedPlayer.personality
-        },
+        personaProfile: campaignPersonaRow
+          ? {
+              id: campaignPersonaRow.id,
+              name: campaignPersonaRow.name,
+              personality: campaignPersonaRow.personality,
+              description: campaignPersonaRow.description,
+              scenario: campaignPersonaRow.scenario,
+              backstory: campaignPersonaRow.backstory,
+              classId: campaignPersonaRow.classId
+            }
+          : undefined,
         activeCharacterCard: activeCharacterRow
           ? {
               id: activeCharacterRow.id,

@@ -5,9 +5,16 @@ export type CampaignListItem = {
   id: string;
   name: string;
   createdAt: string;
+  updatedAt: string;
   starred?: boolean;
   locationName?: string | null;
   level?: number | null;
+  characterCardId?: string | null;
+  personaId?: string | null;
+  activePresetId?: string | null;
+  characterName?: string | null;
+  personaName?: string | null;
+  presetName?: string | null;
 };
 
 export type ClassTemplate = {
@@ -59,11 +66,15 @@ export type CampaignState = {
   campaign: {
     id: string;
     name: string;
+    characterCardId?: string | null;
+    personaId?: string | null;
     activePresetId?: string | null;
     createdAt: string;
     updatedAt: string;
   };
-  active_preset_id?: string | null;
+  characterCardId?: string | null;
+  personaId?: string | null;
+  activePresetId?: string | null;
   phase?: "exploration" | "combat" | "town" | "dialogue" | "rest";
   available_actions?: Array<{
     id:
@@ -151,6 +162,41 @@ export type CampaignState = {
     availableActionsJson?: string;
     talkActionLabel?: string;
   } | null;
+  characterCard?: {
+    id: string;
+    name: string;
+    personality: string;
+    description: string;
+    scenario: string;
+    backstory: string;
+    classId: string;
+    first_message: string;
+    example_messages: string;
+    portraitPath: string | null;
+    sourceType: "seeded" | "user-created";
+    createdAt: string;
+    updatedAt: string;
+  } | null;
+  persona?: {
+    id: string;
+    name: string;
+    personality: string;
+    description: string;
+    scenario: string;
+    backstory: string;
+    classId: string;
+    createdAt: string;
+    updatedAt: string;
+  } | null;
+  activePreset?: {
+    id: string;
+    name: string;
+    system_prompt: string;
+    instruction_format: string;
+    is_default: boolean;
+    created_at: string;
+    updated_at: string;
+  } | null;
   turnHistory: Array<{
     id: string;
     turnNumber: number;
@@ -158,27 +204,6 @@ export type CampaignState = {
     narration: string;
     resolvedResultJson?: string;
   }>;
-  activeCharacter?: {
-    campaignId: string;
-    characterCardId: string;
-    createdAt: string;
-    updatedAt: string;
-    characterCard: {
-      id: string;
-      name: string;
-      personality: string;
-      description: string;
-      scenario: string;
-      backstory: string;
-      classId: string;
-      first_message: string;
-      example_messages: string;
-      portraitPath: string | null;
-      sourceType: "seeded" | "user-created";
-      createdAt: string;
-      updatedAt: string;
-    };
-  } | null;
   chatMessages?: Array<{
     id: string;
     campaignId: string;
@@ -193,12 +218,9 @@ export type CampaignState = {
 
 export type CreateCampaignBody = {
   name: string;
-  playerName: string;
-  className: string;
-  personality: string;
-  description: string;
-  scenario: string;
-  backstory: string;
+  characterCardId: string;
+  personaId?: string | null;
+  activePresetId?: string | null;
 };
 
 export type TurnResponse =
@@ -315,6 +337,18 @@ export type PromptPresetRecord = {
   is_default: boolean;
   created_at: string;
   updated_at: string;
+};
+
+export type PersonaProfileRecord = {
+  id: string;
+  name: string;
+  personality: string;
+  description: string;
+  scenario: string;
+  backstory: string;
+  classId: string;
+  createdAt: string;
+  updatedAt: string;
 };
 
 function deriveApiErrorMessage(payload: unknown, status: number): string {
@@ -643,6 +677,49 @@ export function getPromptPresets() {
   return fetchJson<PromptPresetRecord[]>("/api/presets");
 }
 
+export function getPersonaProfiles() {
+  return fetchJson<PersonaProfileRecord[]>("/api/personas");
+}
+
+export function createPersonaProfile(body: {
+  name: string;
+  personality: string;
+  description: string;
+  scenario: string;
+  backstory: string;
+  classId: string;
+}) {
+  return fetchJson<PersonaProfileRecord>("/api/personas", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+}
+
+export function updatePersonaProfile(
+  personaId: string,
+  body: Partial<{
+    name: string;
+    personality: string;
+    description: string;
+    scenario: string;
+    backstory: string;
+    classId: string;
+  }>
+) {
+  return fetchJson<PersonaProfileRecord>(`/api/personas/${personaId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+}
+
+export function deletePersonaProfile(personaId: string) {
+  return fetchJson<{ success: boolean }>(`/api/personas/${personaId}`, {
+    method: "DELETE"
+  });
+}
+
 export function createPromptPreset(body: {
   name: string;
   systemPrompt: string;
@@ -736,47 +813,8 @@ export function updateCharacterCard(
 }
 
 export function deleteCharacterCard(cardId: string) {
-  return fetchJson<{ success: boolean; clearedActiveCampaignIds: string[] }>(
-    `/character-cards/${cardId}`,
-    {
-      method: "DELETE"
-    }
-  );
-}
-
-export function setActiveCharacter(
-  campaignId: string,
-  body: { characterCardId: string | null }
-) {
-  return fetchJson<{
-    campaignId: string;
-    activeCharacter:
-      | {
-          campaignId: string;
-          characterCardId: string;
-          createdAt: string;
-          updatedAt: string;
-          characterCard: {
-            id: string;
-            name: string;
-            personality: string;
-            description: string;
-            scenario: string;
-            backstory: string;
-            classId: string;
-            first_message: string;
-            example_messages: string;
-            portraitPath: string | null;
-            sourceType: "seeded" | "user-created";
-            createdAt: string;
-            updatedAt: string;
-          };
-        }
-      | null;
-  }>(`/campaigns/${campaignId}/active-character`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body)
+  return fetchJson<{ success: boolean }>(`/character-cards/${cardId}`, {
+    method: "DELETE"
   });
 }
 
@@ -798,6 +836,35 @@ export function getCampaignChatMessages(campaignId: string) {
 export async function createCampaign(body: CreateCampaignBody) {
   return fetchJson<{ id: string }>("/campaigns", {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+}
+
+export async function patchCampaign(
+  campaignId: string,
+  body: Partial<{
+    name: string;
+    characterCardId: string | null;
+    personaId: string | null;
+    activePresetId: string | null;
+  }>
+) {
+  return fetchJson<{
+    campaign: {
+      id: string;
+      name: string;
+      characterCardId: string | null;
+      personaId: string | null;
+      activePresetId: string | null;
+      createdAt: string;
+      updatedAt: string;
+    };
+    characterCard: CampaignState["characterCard"];
+    persona: CampaignState["persona"];
+    activePreset: CampaignState["activePreset"];
+  }>(`/campaigns/${campaignId}`, {
+    method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body)
   });
@@ -1051,38 +1118,6 @@ export function invokeThreadSight(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body)
-  });
-}
-
-export async function updatePersona(
-  campaignId: string,
-  patch: {
-    name?: string;
-    personality?: string;
-    description?: string;
-    scenario?: string;
-    backstory?: string;
-    classId?: string;
-  }
-): Promise<void> {
-  await fetchJson(`/campaigns/${campaignId}/persona`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(patch)
-  });
-}
-
-export async function updateCampaignActivePreset(
-  campaignId: string,
-  activePresetId: string | null
-): Promise<{
-  campaignId: string;
-  active_preset_id: string | null;
-}> {
-  return fetchJson(`/campaigns/${campaignId}/active-preset`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ activePresetId })
   });
 }
 

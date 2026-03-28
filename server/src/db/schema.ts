@@ -175,9 +175,29 @@ export const promptPresets = sqliteTable("prompt_presets", {
     .notNull()
 });
 
+export const personaProfiles = sqliteTable("persona_profiles", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  personality: text("personality").notNull(),
+  description: text("description").notNull(),
+  scenario: text("scenario").notNull(),
+  backstory: text("backstory").notNull(),
+  classId: text("class_id")
+    .notNull()
+    .references(() => classTemplates.id),
+  createdAt: text("created_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull(),
+  updatedAt: text("updated_at")
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull()
+});
+
 export const campaigns = sqliteTable("campaigns", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
+  characterCardId: text("character_card_id").references(() => characterCards.id),
+  personaId: text("persona_id").references(() => personaProfiles.id),
   activePresetId: text("active_preset_id").references(() => promptPresets.id),
   starred: integer("starred", { mode: "boolean" }).notNull().default(false),
   createdAt: text("created_at")

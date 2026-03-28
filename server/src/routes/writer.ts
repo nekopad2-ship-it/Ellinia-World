@@ -11,7 +11,6 @@ import {
 } from "@ellinia/shared";
 import { db } from "../db/client.js";
 import {
-  campaignActiveCharacter,
   campaignMemorySummary,
   campaigns,
   characterCards,
@@ -20,6 +19,7 @@ import {
   companionState,
   locations,
   npcTemplates,
+  personaProfiles,
   playerState,
   sceneState,
   turnHistory
@@ -46,12 +46,23 @@ const selectVariantBodySchema = z.object({
 
 const RETRY_ATTEMPT_TEMPERATURES = [1.2, 1.3, 1.4, 1.5] as const;
 const DISTINCT_VARIANT_ERROR_CODE = "distinct_variant_unavailable";
+const CAMPAIGN_CHARACTER_REQUIRED_CODE = "campaign_character_required";
 
 class DistinctVariantUnavailableError extends Error {
   readonly code = DISTINCT_VARIANT_ERROR_CODE;
 
   constructor() {
     super("Could not generate a distinct variant. Try again.");
+  }
+}
+
+class CampaignCharacterRequiredError extends Error {
+  readonly code = CAMPAIGN_CHARACTER_REQUIRED_CODE;
+
+  constructor() {
+    super(
+      "This campaign has no selected character thread owner. Attach a character to continue."
+    );
   }
 }
 
@@ -177,7 +188,20 @@ async function regenerateExchangeResponse(args: {
   exchange: WriterExchange;
   generationKind: "retry" | "edit";
 }) {
-  const [[player], [scene], [classTemplate], [activeCharacter], [rollingSummaryRow]] = await Promise.all([
+  const [campaign] = await db
+    .select({
+      id: campaigns.id,
+      characterCardId: campaigns.characterCardId,
+      personaId: campaigns.personaId
+    })
+    .from(campaigns)
+    .where(eq(campaigns.id, args.campaignId))
+    .limit(1);
+  if (!campaign) throw new Error("Campaign not found.");
+  if (!campaign.characterCardId) throw new CampaignCharacterRequiredError();
+
+  const [[player], [scene], [classTemplate], [activeCharacter], [campaignPersona], [rollingSummaryRow]] =
+    await Promise.all([
     db.select().from(playerState).where(eq(playerState.campaignId, args.campaignId)).limit(1),
     db.select().from(sceneState).where(eq(sceneState.campaignId, args.campaignId)).limit(1),
     db
@@ -198,10 +222,24 @@ async function regenerateExchangeResponse(args: {
         first_message: characterCards.firstMessage,
         example_messages: characterCards.exampleMessages
       })
-      .from(campaignActiveCharacter)
-      .innerJoin(characterCards, eq(campaignActiveCharacter.characterCardId, characterCards.id))
-      .where(eq(campaignActiveCharacter.campaignId, args.campaignId))
+      .from(characterCards)
+      .where(eq(characterCards.id, campaign.characterCardId))
       .limit(1),
+    campaign.personaId == null
+      ? Promise.resolve([])
+      : db
+          .select({
+            id: personaProfiles.id,
+            name: personaProfiles.name,
+            personality: personaProfiles.personality,
+            description: personaProfiles.description,
+            scenario: personaProfiles.scenario,
+            backstory: personaProfiles.backstory,
+            classId: personaProfiles.classId
+          })
+          .from(personaProfiles)
+          .where(eq(personaProfiles.id, campaign.personaId))
+          .limit(1),
     db
       .select({
         summaryText: campaignMemorySummary.summaryText,
@@ -210,11 +248,20 @@ async function regenerateExchangeResponse(args: {
       .from(campaignMemorySummary)
       .where(eq(campaignMemorySummary.campaignId, args.campaignId))
       .limit(1)
-  ]);
+    ]);
 
   if (!player || !scene || !classTemplate) {
     throw new Error("Campaign runtime state not found.");
   }
+  if (!activeCharacter) {
+    throw new CampaignCharacterRequiredError();
+  }
+  const personaIdentityName = campaignPersona?.name ?? player.name;
+  const personaIdentityClassId = campaignPersona?.classId ?? player.classId;
+  const personaIdentityClassName =
+    campaignPersona?.classId && campaignPersona.classId !== player.classId
+      ? campaignPersona.classId
+      : classTemplate.name;
 
   const [location] = await db
     .select({ id: locations.id, name: locations.name })
@@ -263,9 +310,9 @@ async function regenerateExchangeResponse(args: {
   const memoryContext = buildMemoryContext({
     locationId: scene.locationId,
     locationName: location.name,
-    playerName: player.name,
-    playerClassId: player.classId,
-    playerClassName: classTemplate.name,
+    playerName: personaIdentityName,
+    playerClassId: personaIdentityClassId,
+    playerClassName: personaIdentityClassName,
     playerClassIsSupport: classTemplate.isSupport,
     activeCharacterName: activeCharacter?.name,
     activeCharacterClassId: activeCharacter?.classId,
@@ -320,11 +367,17 @@ async function regenerateExchangeResponse(args: {
       .slice()
       .reverse()
       .map((turn) => `Turn ${turn.turnNumber}: ${turn.playerInput}\n${turn.narration}`),
-    playerCard: {
-      name: player.name,
-      class: classTemplate.name,
-      personality: player.personality
-    },
+    personaProfile: campaignPersona
+      ? {
+          id: campaignPersona.id,
+          name: campaignPersona.name,
+          personality: campaignPersona.personality,
+          description: campaignPersona.description,
+          scenario: campaignPersona.scenario,
+          backstory: campaignPersona.backstory,
+          classId: campaignPersona.classId
+        }
+      : undefined,
     activeCharacterCard,
     companionCards: companions.map((companion) => ({
       id: companion.npcTemplateId,
@@ -499,6 +552,12 @@ export const writerRoute: FastifyPluginAsync = async (app) => {
 
       return reply.status(200).send(regenerated);
     } catch (error) {
+      if (error instanceof CampaignCharacterRequiredError) {
+        return reply.status(409).send({
+          code: error.code,
+          error: error.message
+        });
+      }
       if (error instanceof DistinctVariantUnavailableError) {
         return reply.status(409).send({
           code: error.code,
@@ -568,6 +627,12 @@ export const writerRoute: FastifyPluginAsync = async (app) => {
         editedContent
       });
     } catch (error) {
+      if (error instanceof CampaignCharacterRequiredError) {
+        return reply.status(409).send({
+          code: error.code,
+          error: error.message
+        });
+      }
       if (error instanceof DistinctVariantUnavailableError) {
         return reply.status(409).send({
           code: error.code,

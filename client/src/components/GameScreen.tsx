@@ -5,7 +5,7 @@ import { InputArea } from "./InputArea";
 import { QuestBoard } from "./QuestBoard";
 import { StoryFeed } from "./StoryFeed";
 import { DebugPanel } from "./DebugPanel";
-import { getCampaignState, getPromptPresets, updateCampaignActivePreset } from "./api";
+import { getCampaignState, getPromptPresets, patchCampaign } from "./api";
 import { useGameStore } from "./gameStore";
 
 export default function GameScreen() {
@@ -20,7 +20,7 @@ export default function GameScreen() {
   const controlsDisabled = useGameStore((state) => state.controlsDisabled);
   const isTurnProcessing = useGameStore((state) => state.isTurnProcessing);
   const canVisitQuestBoard = locationId === "adventurers-guild";
-  const activePresetId = campaignState?.active_preset_id ?? null;
+  const activePresetId = campaignState?.activePresetId ?? campaignState?.campaign.activePresetId ?? null;
 
   const promptPresetsQuery = useQuery({
     queryKey: ["settings", "prompt-presets"],
@@ -30,7 +30,7 @@ export default function GameScreen() {
   const presetMutation = useMutation({
     mutationFn: async (nextPresetId: string | null) => {
       if (!campaignId) throw new Error("No campaign loaded.");
-      await updateCampaignActivePreset(campaignId, nextPresetId);
+      await patchCampaign(campaignId, { activePresetId: nextPresetId });
     },
     onSuccess: async () => {
       if (!campaignId) return;

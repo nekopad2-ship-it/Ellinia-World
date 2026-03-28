@@ -115,12 +115,9 @@ export type ResolvedResult = z.infer<typeof resolvedResultSchema>;
 
 export const createCampaignBodySchema = z.object({
   name: z.string().min(1),
-  playerName: z.string().min(1),
-  className: z.string().min(1),
-  personality: z.string().min(1),
-  description: z.string().min(1),
-  scenario: z.string().min(1),
-  backstory: z.string().min(1)
+  characterCardId: z.string().min(1),
+  personaId: z.string().min(1).nullable().optional(),
+  activePresetId: z.string().min(1).nullable().optional()
 });
 
 export type CreateCampaignBody = z.infer<typeof createCampaignBodySchema>;
@@ -156,14 +153,6 @@ export const characterCardSchema = z.object({
   updatedAt: z.string().min(1)
 });
 export type CharacterCard = z.infer<typeof characterCardSchema>;
-
-export const activeCharacterSelectionSchema = z.object({
-  campaignId: z.string().min(1),
-  characterCardId: z.string().min(1),
-  createdAt: z.string().min(1),
-  updatedAt: z.string().min(1)
-});
-export type ActiveCharacterSelection = z.infer<typeof activeCharacterSelectionSchema>;
 
 export const chatMessageRoleSchema = z.enum([
   "user",
@@ -266,6 +255,30 @@ export const setActiveCharacterBodySchema = z.object({
 });
 export type SetActiveCharacterBody = z.infer<typeof setActiveCharacterBodySchema>;
 
+export const updateCampaignBodySchema = z
+  .object({
+    name: z.string().min(1).optional(),
+    characterCardId: z.string().min(1).nullable().optional(),
+    personaId: z.string().min(1).nullable().optional(),
+    activePresetId: z.string().min(1).nullable().optional(),
+    active_preset_id: z.string().min(1).nullable().optional()
+  })
+  .strict();
+export type UpdateCampaignBody = z.infer<typeof updateCampaignBodySchema>;
+
+export const personaProfileSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  personality: z.string().min(1),
+  description: z.string().min(1),
+  scenario: z.string().min(1),
+  backstory: z.string().min(1),
+  classId: z.string().min(1),
+  createdAt: z.string().min(1),
+  updatedAt: z.string().min(1)
+});
+export type PersonaProfile = z.infer<typeof personaProfileSchema>;
+
 export const narrationSceneContextSchema = z.object({
   locationId: z.string(),
   activeEnemies: z.array(z.unknown()),
@@ -279,12 +292,6 @@ export const narrationSceneContextSchema = z.object({
       companionNote: z.string()
     })
     .optional()
-});
-
-export const narrationPlayerCardSchema = z.object({
-  name: z.string(),
-  class: z.string(),
-  personality: z.string()
 });
 
 export const companionCardSchema = z.object({
@@ -310,9 +317,19 @@ export const narrationRequestSchema = z.object({
   resolvedResult: resolvedResultSchema,
   sceneContext: narrationSceneContextSchema,
   recentHistory: z.array(z.string()),
-  playerCard: narrationPlayerCardSchema,
   companionCards: z.array(companionCardSchema),
   activeCharacterCard: activeCharacterCardSchema.optional(),
+  personaProfile: z
+    .object({
+      id: z.string(),
+      name: z.string(),
+      personality: z.string(),
+      description: z.string(),
+      scenario: z.string(),
+      backstory: z.string(),
+      classId: z.string()
+    })
+    .optional(),
   replyMode: z.enum(["narrator-primary", "char-primary"]).optional(),
   playerUtterance: z.string().optional(),
   resolvedMode: turnResolvedModeSchema.optional(),
